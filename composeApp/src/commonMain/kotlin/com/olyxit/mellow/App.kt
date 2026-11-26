@@ -1,20 +1,14 @@
 package com.olyxit.mellow
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Text
 import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.unit.dp
-import com.olyxit.mellow.shared.MellowInfo
 
 expect fun currentPlatformName(): String
 
@@ -35,28 +29,7 @@ fun App() {
                     .fillMaxSize()
                     .padding(innerPadding)
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .padding(24.dp),
-                    verticalArrangement = Arrangement.Center,
-                    horizontalAlignment = Alignment.CenterHorizontally
-                ) {
-                    Text(
-                        text = MellowInfo.APP_NAME,
-                        style = MaterialTheme.typography.headlineMedium
-                    )
-                    Text(
-                        text = "${MellowInfo.MASCOT_NAME} is ready (Phase 0 scaffold)",
-                        style = MaterialTheme.typography.bodyLarge,
-                        modifier = Modifier.padding(top = 8.dp)
-                    )
-                    Text(
-                        text = "${MellowInfo.PACKAGE_ID} · ${currentPlatformName()}",
-                        style = MaterialTheme.typography.bodySmall,
-                        modifier = Modifier.padding(top = 12.dp)
-                    )
-                }
+                DebugHarness()
             }
         }
     }

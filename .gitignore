@@ -37,3 +37,6 @@ composeApp/google-services.json
 iosApp/iosApp/GoogleService-Info.plist
 composeApp/src/wasmJsMain/resources/firebase-config.js
 server/service-account.json
+
+# Local assistant tooling
+.claude/

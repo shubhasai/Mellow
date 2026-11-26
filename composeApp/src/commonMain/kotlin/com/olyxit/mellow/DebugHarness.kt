@@ -1,0 +1,155 @@
+package com.olyxit.mellow
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.material3.Button
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.olyxit.mellow.shared.ai.Milo
+import com.olyxit.mellow.shared.ai.MiloTurn
+import com.olyxit.mellow.shared.ai.PlannedAction
+import com.olyxit.mellow.shared.model.CloudConsent
+import com.olyxit.mellow.shared.store.DemoSeedData
+import com.olyxit.mellow.shared.store.LocalStore
+import kotlin.time.Clock
+import kotlinx.coroutines.launch
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+
+/**
+ * Engine-first test bench: one prompt box, a few buttons and a log. It exercises the real
+ * store, router, bridge and executor so each platform can be verified before the final UI exists.
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun DebugHarness(modifier: Modifier = Modifier) {
+    val store = remember { LocalStore(createSnapshotStorage()) }
+    val milo = remember { Milo(store, createInferenceBridge(), currentPlatform()) }
+    val scope = rememberCoroutineScope()
+    val lines = remember { mutableStateListOf<String>() }
+    val listState = rememberLazyListState()
+    var input by remember { mutableStateOf("Spent 15 on lunch and took my 8am antibiotic") }
+    var consent by remember { mutableStateOf(milo.consent) }
+    var busy by remember { mutableStateOf(false) }
+    var pending by remember { mutableStateOf<List<PlannedAction>>(emptyList()) }
+
+    fun today() = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
+
+    fun seed() {
+        val data = DemoSeedData.build(today(), Clock.System.now())
+        store.replaceAll(data.targets, data.logs)
+        pending = emptyList()
+        lines += "Seeded ${data.targets.size} targets and ${data.logs.size} logs."
+    }
+
+    fun show(turn: MiloTurn) {
+        lines += "${turn.badge?.label ?: "—"}  (~${turn.estimatedPromptTokens} prompt tokens)"
+        lines += "Milo: ${turn.reply}"
+        turn.applied.forEach { lines += "  ✓ ${it.summary}" }
+        turn.pending.forEach { lines += "  ? [${it.tier}] ${it.summary}" }
+        turn.rejected.forEach { lines += "  ✗ ${it.action.type}: ${it.reason}" }
+        turn.error?.let { lines += "  error: $it" }
+        if (turn.pending.isNotEmpty()) lines += "  → ${turn.pending.size} action(s) waiting: press Confirm pending."
+        pending = turn.pending
+    }
+
+    fun send(deep: Boolean) {
+        val message = input.trim()
+        if (message.isEmpty() || busy) return
+        busy = true
+        lines += ""
+        lines += "You${if (deep) " (Plan Builder)" else ""}: $message"
+        scope.launch {
+            try {
+                show(milo.send(message, deep = deep))
+            } catch (e: Throwable) {
+                lines += "  failed: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    LaunchedEffect(Unit) {
+        if (store.isEmpty()) seed() else lines += "Loaded ${store.targets().size} targets from local storage."
+        lines += "Bridge: ${describeBridgeStatus()}"
+    }
+    LaunchedEffect(lines.size) {
+        if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
+    }
+
+    Column(modifier = modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Milo debug harness · ${currentPlatformName()}", style = MaterialTheme.typography.titleMedium)
+        OutlinedTextField(
+            value = input,
+            onValueChange = { input = it },
+            modifier = Modifier.fillMaxWidth(),
+            label = { Text("Message to Milo") },
+            minLines = 2
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button(onClick = { send(deep = false) }, enabled = !busy) { Text(if (busy) "Working…" else "Send") }
+            Button(onClick = { send(deep = true) }, enabled = !busy) { Text("Plan Builder (cloud)") }
+            OutlinedButton(
+                onClick = {
+                    val batch = milo.confirm(pending)
+                    lines += if (batch != null) "Confirmed: ${batch.summary}" else "Nothing to confirm."
+                    pending = emptyList()
+                },
+                enabled = pending.isNotEmpty()
+            ) { Text("Confirm pending (${pending.size})") }
+            OutlinedButton(onClick = {
+                val batch = milo.undo()
+                lines += if (batch != null) "Undid: ${batch.summary}" else "Nothing to undo."
+            }) { Text("Undo") }
+            OutlinedButton(onClick = {
+                consent = CloudConsent.entries[(consent.ordinal + 1) % CloudConsent.entries.size]
+                milo.consent = consent
+                lines += "Cloud consent is now $consent."
+            }) { Text("Cloud consent: $consent") }
+            OutlinedButton(onClick = {
+                val evaluator = store.evaluator()
+                val day = today()
+                lines += ""
+                lines += "Due today:"
+                evaluator.targets.forEach { target ->
+                    val result = evaluator.evaluate(target.id, day)
+                    if (result.isDueOnDate) {
+                        val progress = "${result.currentValue ?: "-"}/${result.targetValue ?: "-"}"
+                        lines += "  ${target.title}: $progress ${target.unit} · ${result.status}"
+                    }
+                }
+            }) { Text("Show today") }
+            OutlinedButton(onClick = { seed() }) { Text("Reset demo data") }
+        }
+        SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
+            LazyColumn(state = listState) {
+                items(lines) { line ->
+                    Text(line, style = MaterialTheme.typography.bodySmall, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+    }
+}

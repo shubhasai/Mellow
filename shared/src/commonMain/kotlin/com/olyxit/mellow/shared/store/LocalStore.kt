@@ -30,7 +30,25 @@ data class StoreSnapshot(
     val logs: List<TargetLog> = emptyList(),
     val pendingTargetIds: Set<String> = emptySet(),
     val pendingLogIds: Set<String> = emptySet(),
-    val cursor: Long = 0
+    val cursor: Long = 0,
+    /** Local only; never sent to the server. */
+    val undoJournal: List<UndoBatch> = emptyList()
+)
+
+@Serializable
+data class TargetChange(val id: String, val before: Target?)
+
+@Serializable
+data class LogChange(val id: String, val before: TargetLog?)
+
+/** The rows one batch of changes touched, as they were before it. `before == null` means the row was created. */
+@Serializable
+data class UndoBatch(
+    val id: String,
+    val createdAt: Instant,
+    val summary: String,
+    val targets: List<TargetChange> = emptyList(),
+    val logs: List<LogChange> = emptyList()
 )
 
 /**
@@ -45,6 +63,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private val pendingTargetIds = LinkedHashSet<String>()
     private val pendingLogIds = LinkedHashSet<String>()
     private var cursor: Long = 0
+    private val undoJournal = ArrayList<UndoBatch>()
     private var cachedEvaluator: TargetEvaluator? = null
 
     init {
@@ -57,6 +76,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
                 pendingTargetIds += snapshot.pendingTargetIds
                 pendingLogIds += snapshot.pendingLogIds
                 cursor = snapshot.cursor
+                undoJournal += snapshot.undoJournal
             }
         }
     }
@@ -211,11 +231,31 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         pendingTargetIds.clear()
         pendingLogIds.clear()
         cursor = 0
+        undoJournal.clear()
         newTargets.forEach { targets[it.id] = it }
         newLogs.forEach { logs[it.id] = it }
         pendingTargetIds += targets.keys
         pendingLogIds += logs.keys
         changed()
+    }
+
+    // ---------------------------------------------------------------- undo journal
+
+    /** Rows including soft-deleted ones, for capturing "before" state. */
+    fun rawTarget(id: String): Target? = targets[id]
+    fun rawLog(id: String): TargetLog? = logs[id]
+
+    fun undoJournal(): List<UndoBatch> = undoJournal.toList()
+
+    /** Persists a batch so it can be undone after a restart. Keeps the most recent [MAX_UNDO_BATCHES]. */
+    fun recordUndo(batch: UndoBatch) {
+        undoJournal += batch
+        while (undoJournal.size > MAX_UNDO_BATCHES) undoJournal.removeAt(0)
+        changed()
+    }
+
+    fun removeUndo(id: String) {
+        if (undoJournal.removeAll { it.id == id }) changed()
     }
 
     // ---------------------------------------------------------------- sync
@@ -252,8 +292,13 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         logs = logs.values.toList(),
         pendingTargetIds = pendingTargetIds.toSet(),
         pendingLogIds = pendingLogIds.toSet(),
-        cursor = cursor
+        cursor = cursor,
+        undoJournal = undoJournal.toList()
     )
+
+    companion object {
+        const val MAX_UNDO_BATCHES = 20
+    }
 
     private fun changed() {
         cachedEvaluator = null

@@ -1,0 +1,202 @@
+// Web bridge between the Kotlin app and the Firebase JS SDK.
+//
+// Exposes `window.mellowBridge` with two async functions that take and return JSON strings:
+//   generate(requestJson) -> { ok, text, source, sourceReported, modelVersion } | { ok: false, kind, message }
+//   status()              -> { configured, appCheck, uid, onDevice, config, error }
+//
+// Inference goes through Firebase AI Logic's hybrid API, so the SDK itself decides between
+// Chrome's built-in Gemini Nano and cloud Gemini according to the mode Kotlin's HybridRouter chose.
+
+const FIREBASE_VERSION = "13.4.0";
+const cdn = (name) => `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-${name}.js`;
+
+const CONFIG_DEFAULTS = {
+  fast_model: "gemini-3.5-flash-lite",
+  deep_model: "gemini-4-hydrogen",
+  ios_input_token_budget: 2500,
+  android_input_token_budget: 2500,
+  web_input_token_budget: 6000,
+};
+
+const state = {
+  ready: null,
+  sdk: null,
+  ai: null,
+  models: new Map(),
+  config: { ...CONFIG_DEFAULTS },
+  appCheck: false,
+  uid: null,
+  error: null,
+};
+
+function isLocalHost() {
+  const host = self.location.hostname;
+  return host === "localhost" || host === "127.0.0.1" || host === "[::1]";
+}
+
+function init() {
+  if (state.ready) return state.ready;
+  state.ready = (async () => {
+    let firebaseConfig, appCheckSiteKey;
+    try {
+      ({ firebaseConfig, appCheckSiteKey } = await import("./firebase-config.js"));
+    } catch (e) {
+      throw new Error("firebase-config.js is missing. Copy firebase-config.js.example and fill it in.");
+    }
+
+    const [{ initializeApp }, sdk] = await Promise.all([import(cdn("app")), import(cdn("ai"))]);
+    const app = initializeApp(firebaseConfig);
+
+    // App Check must be initialised before any other Firebase service is used.
+    if (appCheckSiteKey && !appCheckSiteKey.startsWith("REPLACE_")) {
+      try {
+        const { initializeAppCheck, ReCaptchaEnterpriseProvider } = await import(cdn("app-check"));
+        // On localhost the SDK prints a debug token to the console; register it in the Firebase console.
+        if (isLocalHost()) self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+        initializeAppCheck(app, {
+          provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey),
+          isTokenAutoRefreshEnabled: true,
+        });
+        state.appCheck = true;
+      } catch (e) {
+        console.warn("[mellow] App Check failed to initialise", e);
+      }
+    } else {
+      console.warn("[mellow] App Check is not configured: appCheckSiteKey is still a placeholder.");
+    }
+
+    state.sdk = sdk;
+    state.ai = sdk.getAI(app, { backend: new sdk.GoogleAIBackend() });
+
+    // Remote Config and Auth are best effort: the app works on defaults and as a guest without them.
+    try {
+      const { getRemoteConfig, fetchAndActivate, getValue } = await import(cdn("remote-config"));
+      const remoteConfig = getRemoteConfig(app);
+      remoteConfig.defaultConfig = CONFIG_DEFAULTS;
+      remoteConfig.settings.minimumFetchIntervalMillis = 60 * 60 * 1000;
+      await fetchAndActivate(remoteConfig);
+      for (const key of Object.keys(CONFIG_DEFAULTS)) {
+        const value = getValue(remoteConfig, key);
+        state.config[key] = typeof CONFIG_DEFAULTS[key] === "number" ? value.asNumber() : value.asString();
+      }
+    } catch (e) {
+      console.warn("[mellow] Remote Config unavailable, using defaults", e);
+    }
+
+    try {
+      const { getAuth, signInAnonymously } = await import(cdn("auth"));
+      const credential = await signInAnonymously(getAuth(app));
+      state.uid = credential.user.uid;
+    } catch (e) {
+      console.warn("[mellow] Anonymous sign-in unavailable", e);
+    }
+  })().catch((e) => {
+    state.error = String(e?.message ?? e);
+    state.ready = null; // allow a retry after the config is fixed
+    throw e;
+  });
+  return state.ready;
+}
+
+async function onDeviceAvailability() {
+  try {
+    if (typeof self.LanguageModel === "undefined") return "unsupported";
+    return await self.LanguageModel.availability();
+  } catch (e) {
+    return "unknown";
+  }
+}
+
+function modelFor(mode, cloudModel, responseJsonSchema) {
+  const key = `${mode}|${cloudModel}`;
+  let model = state.models.get(key);
+  if (!model) {
+    const { InferenceMode, getGenerativeModel } = state.sdk;
+    const sdkMode = {
+      ONLY_ON_DEVICE: InferenceMode.ONLY_ON_DEVICE,
+      PREFER_ON_DEVICE: InferenceMode.PREFER_ON_DEVICE,
+      ONLY_IN_CLOUD: InferenceMode.ONLY_IN_CLOUD,
+    }[mode];
+    if (!sdkMode) throw new Error(`Unknown inference mode ${mode}`);
+
+    const params = {
+      mode: sdkMode,
+      inCloudParams: { model: cloudModel, generationConfig: { responseMimeType: "application/json" } },
+    };
+    if (responseJsonSchema) {
+      try {
+        params.onDeviceParams = { promptOptions: { responseConstraint: JSON.parse(responseJsonSchema) } };
+      } catch (e) {
+        console.warn("[mellow] Ignoring an unparsable response schema", e);
+      }
+    }
+    model = getGenerativeModel(state.ai, params);
+    state.models.set(key, model);
+  }
+  return model;
+}
+
+function classifyError(error, mode) {
+  const message = String(error?.message ?? error);
+  const text = `${error?.code ?? ""} ${message}`.toLowerCase();
+  if (text.includes("429") || text.includes("resource_exhausted") || text.includes("quota")) return "RATE_LIMITED";
+  if (mode === "ONLY_ON_DEVICE") return "ON_DEVICE_UNAVAILABLE";
+  if (self.navigator && self.navigator.onLine === false) return "OFFLINE";
+  return "OTHER";
+}
+
+async function generate(requestJson) {
+  let request;
+  try {
+    request = JSON.parse(requestJson);
+    await init();
+    const model = modelFor(request.mode, request.cloudModel, request.responseJsonSchema);
+    const result = await model.generateContent(request.prompt);
+    const response = result.response;
+
+    // Prefer what the SDK reports. Only when it reports nothing do we infer from the mode.
+    const { InferenceSource } = state.sdk;
+    const reported = response.inferenceSource;
+    let source;
+    if (reported === InferenceSource.IN_CLOUD) source = "IN_CLOUD";
+    else if (reported === InferenceSource.ON_DEVICE) source = "ON_DEVICE";
+    else if (request.mode === "ONLY_IN_CLOUD") source = "IN_CLOUD";
+    else if (request.mode === "ONLY_ON_DEVICE") source = "ON_DEVICE";
+    else source = (await onDeviceAvailability()) === "available" ? "ON_DEVICE" : "IN_CLOUD";
+
+    return JSON.stringify({
+      ok: true,
+      text: response.text(),
+      source,
+      sourceReported: reported !== undefined,
+      modelVersion: response.modelVersion ?? null,
+    });
+  } catch (error) {
+    console.error("[mellow] generate failed", error);
+    return JSON.stringify({
+      ok: false,
+      kind: classifyError(error, request?.mode),
+      message: String(error?.message ?? error),
+    });
+  }
+}
+
+async function status() {
+  let configured = true;
+  try {
+    await init();
+  } catch (e) {
+    configured = false;
+  }
+  return JSON.stringify({
+    configured,
+    appCheck: state.appCheck,
+    uid: state.uid,
+    onDevice: await onDeviceAvailability(),
+    online: self.navigator ? self.navigator.onLine !== false : true,
+    config: state.config,
+    error: state.error,
+  });
+}
+
+window.mellowBridge = { generate, status };

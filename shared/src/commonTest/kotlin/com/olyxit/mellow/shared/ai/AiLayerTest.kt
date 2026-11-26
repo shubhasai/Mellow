@@ -1,0 +1,515 @@
+package com.olyxit.mellow.shared.ai
+
+import com.olyxit.mellow.shared.engine.T0
+import com.olyxit.mellow.shared.engine.TargetValidator
+import com.olyxit.mellow.shared.engine.UTC
+import com.olyxit.mellow.shared.engine.date
+import com.olyxit.mellow.shared.engine.log
+import com.olyxit.mellow.shared.engine.target
+import com.olyxit.mellow.shared.model.Aggregation
+import com.olyxit.mellow.shared.model.ChatScope
+import com.olyxit.mellow.shared.model.CloudConsent
+import com.olyxit.mellow.shared.model.Engine
+import com.olyxit.mellow.shared.model.MarkdownEditMode
+import com.olyxit.mellow.shared.model.PeriodStatus
+import com.olyxit.mellow.shared.model.RecurrenceType
+import com.olyxit.mellow.shared.model.RollupMode
+import com.olyxit.mellow.shared.model.Route
+import com.olyxit.mellow.shared.model.TargetStatus
+import com.olyxit.mellow.shared.model.TrackingMode
+import com.olyxit.mellow.shared.store.DemoSeedData
+import com.olyxit.mellow.shared.store.InMemorySnapshotStorage
+import com.olyxit.mellow.shared.store.LocalStore
+import kotlinx.coroutines.test.runTest
+import kotlinx.datetime.DateTimeUnit
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.atTime
+import kotlinx.datetime.plus
+import kotlinx.datetime.toInstant
+import kotlin.test.Test
+import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
+import kotlin.test.assertNull
+import kotlin.test.assertTrue
+
+class AiLayerTest {
+
+    private val today = date("2026-11-30") // a Monday
+    private val now = today.atTime(10, 30).toInstant(UTC)
+
+    private fun seededStore(storage: InMemorySnapshotStorage = InMemorySnapshotStorage()): LocalStore {
+        val store = LocalStore(storage)
+        val seed = DemoSeedData.build(today, T0, UTC)
+        store.replaceAll(seed.targets, seed.logs)
+        return store
+    }
+
+    /** Aliases exactly as a GLOBAL prompt would hand them to the model. */
+    private fun globalContext(store: LocalStore): Pair<ExecContext, Map<String, String>> {
+        val prompt = PromptBuilder.build(store.evaluator(), PromptRequest(ChatScope.GLOBAL, "hi", today, 6000))
+        val aliasOf = prompt.targetAliases.entries.associate { (alias, id) -> id to alias }
+        return ExecContext(today, now, prompt.targetAliases, prompt.logAliases, timeZone = UTC) to aliasOf
+    }
+
+    // ------------------------------------------------------------------ parser
+
+    @Test
+    fun parser_toleratesFencesProseAndBadActions() {
+        val raw = """
+            Sure! Here you go:
+            ```json
+            {"reply": "Logged lunch.", "actions": [
+              {"type": "add_log", "ref": "t1", "value": 15, "notes": "Lunch", "somethingNew": true},
+              {"type": "LAUNCH_ROCKET", "ref": "t2"},
+              {"type": "ADD_LOG", "ref": "t3", "metrics": [{"key": "reps", "value": 12}]}
+            ]}
+            ```
+        """.trimIndent()
+        val parsed = AiResponseParser.parse(raw)
+        assertEquals("Logged lunch.", parsed.response.reply)
+        assertEquals(2, parsed.response.actions.size)
+        assertEquals(1, parsed.droppedActions)
+        assertEquals(AiActionType.ADD_LOG, parsed.response.actions[0].type)
+        assertEquals(15.0, parsed.response.actions[0].value)
+        assertEquals(listOf(Metric("reps", 12.0)), parsed.response.actions[1].metrics)
+
+        val plain = AiResponseParser.parse("I can't help with that.")
+        assertEquals("I can't help with that.", plain.response.reply)
+        assertTrue(plain.response.actions.isEmpty())
+    }
+
+    // ------------------------------------------------------------------ router
+
+    @Test
+    fun router_cloudOnlyWithConsent() {
+        fun quick(consent: CloudConsent, online: Boolean = true) = HybridRouter.decide(false, consent, online, Platform.WEB)
+        assertEquals(InferenceMode.PREFER_ON_DEVICE, quick(CloudConsent.ALWAYS).mode)
+        assertEquals("gemini-3.5-flash-lite", quick(CloudConsent.ALWAYS).cloudModel)
+        assertEquals(6000, quick(CloudConsent.ALWAYS).inputTokenBudget)
+        assertEquals(InferenceMode.ONLY_ON_DEVICE, quick(CloudConsent.NEVER).mode)
+        assertEquals(InferenceMode.ONLY_ON_DEVICE, quick(CloudConsent.ASK).mode)
+        assertEquals(InferenceMode.ONLY_ON_DEVICE, quick(CloudConsent.ALWAYS, online = false).mode)
+        assertEquals(2500, HybridRouter.decide(false, CloudConsent.ALWAYS, true, Platform.IOS).inputTokenBudget)
+
+        fun deep(consent: CloudConsent, online: Boolean = true) = HybridRouter.decide(true, consent, online, Platform.IOS)
+        assertEquals(InferenceMode.ONLY_IN_CLOUD, deep(CloudConsent.ALWAYS).mode)
+        assertEquals("gemini-4-hydrogen", deep(CloudConsent.ALWAYS).cloudModel)
+        assertEquals(RouteBlock.CLOUD_DISABLED, deep(CloudConsent.NEVER).blocked)
+        assertEquals(RouteBlock.NEEDS_CLOUD_CONSENT, deep(CloudConsent.ASK).blocked)
+        assertEquals(RouteBlock.NEEDS_CONNECTION, deep(CloudConsent.ALWAYS, online = false).blocked)
+        assertNull(deep(CloudConsent.NEVER).mode)
+    }
+
+    @Test
+    fun router_badgesComeFromTheReportedSource() {
+        val apple = HybridRouter.badge(InferenceSource.ON_DEVICE, Platform.IOS, deep = false, trimmed = false)
+        assertEquals(Engine.APPLE_FOUNDATION_MODELS, apple.engine)
+        assertEquals("⚡ On-device · Apple Intelligence", apple.label)
+        assertEquals("⚡ On-device · Gemini Nano", HybridRouter.badge(InferenceSource.ON_DEVICE, Platform.WEB, false, false).label)
+        assertEquals(Route.ON_DEVICE_TRIMMED, HybridRouter.badge(InferenceSource.ON_DEVICE, Platform.ANDROID, false, true).route)
+        assertEquals(Route.CLOUD_FALLBACK, HybridRouter.badge(InferenceSource.IN_CLOUD, Platform.ANDROID, false, false).route)
+        assertEquals("☁️ Cloud · deep", HybridRouter.badge(InferenceSource.IN_CLOUD, Platform.WEB, true, false).label)
+    }
+
+    // ------------------------------------------------------------------ prompt builder
+
+    @Test
+    fun prompt_globalListsDueTargetsWithAliases() {
+        val store = seededStore()
+        val prompt = PromptBuilder.build(store.evaluator(), PromptRequest(ChatScope.GLOBAL, "Spent 15 on lunch", today, 6000))
+        val byId = prompt.targetAliases.entries.associate { (alias, id) -> id to alias }
+
+        assertTrue("seed-budget-food" in byId)
+        assertTrue("seed-gym-lat-pulldown" in byId)
+        assertTrue("seed-meds-antibiotic" in byId)
+        // Later DSA phases are not due yet, so they stay out of the prompt.
+        assertFalse("seed-dsa-trees" in byId)
+        assertTrue(prompt.text.contains("${byId["seed-budget-food"]} | Food & Dining (in Monthly Budget) | STAY_UNDER 243.5/500 $ | ON_TRACK"))
+        assertTrue(prompt.text.contains("slots 08:00,14:00,20:00"))
+        assertTrue(prompt.text.contains("Today: 2026-11-30 (MONDAY)"))
+        assertTrue(prompt.text.endsWith("User: Spent 15 on lunch\nJSON:"))
+        assertFalse(prompt.trimmed)
+        assertTrue(prompt.estimatedTokens <= 2500, "the seeded global prompt must fit the iOS budget, was ${prompt.estimatedTokens}")
+    }
+
+    @Test
+    fun prompt_targetScopedIncludesNotesAndLogAliases() {
+        val store = seededStore()
+        val prompt = PromptBuilder.build(
+            store.evaluator(),
+            PromptRequest(ChatScope.TARGET_SCOPED, "How do I progress?", today, 2500, targetId = "seed-gym-lat-pulldown")
+        )
+        assertEquals("seed-gym-lat-pulldown", prompt.targetAliases["t1"])
+        assertTrue(prompt.text.contains("## Form cues"))
+        assertEquals(3, prompt.logAliases.size)
+        assertTrue(prompt.text.contains("weight_kg=15, reps=15"))
+        // Newest first: l1 is the last set logged.
+        assertEquals("seed-log-lat-2", prompt.logAliases["l1"])
+    }
+
+    @Test
+    fun prompt_trimsHistoryThenSnapshotToFitTheBudget() {
+        val store = seededStore()
+        val history = listOf(ChatTurn("a".repeat(3000), "b".repeat(3000)), ChatTurn("c".repeat(3000), "d".repeat(3000)))
+        val request = PromptRequest(ChatScope.GLOBAL, "hello", today, 6000, history = history)
+
+        val roomy = PromptBuilder.build(store.evaluator(), request.copy(inputTokenBudget = 100_000))
+        assertFalse(roomy.trimmed)
+        assertTrue(roomy.text.contains("Earlier in this conversation"))
+
+        val tight = PromptBuilder.build(store.evaluator(), request.copy(inputTokenBudget = 2500))
+        assertTrue(tight.trimmed)
+        assertFalse(tight.text.contains("Earlier in this conversation"))
+        assertTrue(tight.estimatedTokens <= 2500)
+
+        val tiny = PromptBuilder.build(store.evaluator(), request.copy(inputTokenBudget = 900))
+        assertTrue(tiny.targetAliases.size <= 15)
+        assertEquals(34, PromptBuilder.estimateTokens("x".repeat(100)))
+        assertEquals(50, PromptBuilder.estimateTokens("日".repeat(100)))
+    }
+
+    // ------------------------------------------------------------------ executor
+
+    @Test
+    fun executor_quickLogsAutoApplyAndUndoRestores() {
+        val storage = InMemorySnapshotStorage()
+        val store = seededStore(storage)
+        val executor = ActionExecutor(store)
+        val (ctx, alias) = globalContext(store)
+
+        val plan = executor.plan(
+            listOf(
+                AiActionDto(AiActionType.ADD_LOG, ref = alias["seed-budget-food"], value = 15.0, notes = "Lunch"),
+                AiActionDto(AiActionType.ADD_LOG, ref = alias["seed-meds-antibiotic"], slot = "08:00"),
+                AiActionDto(AiActionType.ADD_LOG, ref = "t999", value = 1.0)
+            ),
+            ctx
+        )
+        assertEquals(listOf("Log $15 on Food & Dining", "Log the 08:00 dose of Antibiotic"), plan.auto.map { it.summary })
+        assertTrue(plan.pending.isEmpty())
+        assertEquals("Unknown target “t999”.", plan.rejected.single().reason)
+
+        val batch = assertNotNull(executor.apply(plan.auto, now))
+        assertEquals(241.5, store.evaluator().evaluate("seed-budget-food", today).remaining)
+        assertEquals(1.0, store.evaluator().evaluate("seed-meds-antibiotic", today).currentValue)
+
+        // The journal is persisted: undo works from a fresh store over the same storage.
+        val reopened = LocalStore(storage)
+        assertEquals(batch.id, reopened.undoJournal().single().id)
+        assertNotNull(ActionExecutor(reopened).undo(now))
+        assertEquals(256.5, reopened.evaluator().evaluate("seed-budget-food", today).remaining)
+        assertEquals(0.0, reopened.evaluator().evaluate("seed-meds-antibiotic", today).currentValue)
+        assertTrue(reopened.undoJournal().isEmpty())
+        // The reverted rows are queued to sync as tombstones.
+        assertTrue(reopened.pendingSync("d").logs.any { it.isDeleted && it.notes == "Lunch" })
+    }
+
+    @Test
+    fun executor_duplicateDoseAndFutureLogsAreRejected() {
+        val store = seededStore()
+        val executor = ActionExecutor(store)
+        val (ctx, alias) = globalContext(store)
+        val dose = AiActionDto(AiActionType.ADD_LOG, ref = alias["seed-meds-antibiotic"], slot = "08:00")
+
+        val plan = executor.plan(listOf(dose, dose, dose.copy(slot = "14:00", dayOffset = 1)), ctx)
+        assertEquals(1, plan.auto.size)
+        assertEquals(
+            listOf("The 08:00 dose of Antibiotic is already logged.", "Logs cannot be dated in the future."),
+            plan.rejected.map { it.reason }
+        )
+    }
+
+    @Test
+    fun executor_singleCreateIsAuto_butATreeIsPreviewedAndValidated() {
+        val store = LocalStore()
+        val executor = ActionExecutor(store)
+        val ctx = ExecContext(today, now, timeZone = UTC)
+
+        val single = executor.plan(listOf(AiActionDto(AiActionType.CREATE_TARGET, draft = TargetDraft(title = "Call the bank"))), ctx)
+        assertEquals(RiskTier.AUTO, single.auto.single().tier)
+
+        val tree = listOf(
+            AiActionDto(
+                AiActionType.CREATE_TARGET,
+                draft = TargetDraft(
+                    ref = "n1", title = "DSA Plan", trackingMode = TrackingMode.REACH_TARGET, targetValue = 14.0,
+                    overallTargetValue = 180.0, unit = "questions", recurrenceType = RecurrenceType.WEEKLY, durationDays = 91
+                )
+            ),
+            AiActionDto(
+                AiActionType.CREATE_TARGET,
+                draft = TargetDraft(
+                    ref = "n2", parentRef = "n1", title = "Arrays", trackingMode = TrackingMode.REACH_TARGET, targetValue = 2.0,
+                    overallTargetValue = 28.0, unit = "questions", recurrenceType = RecurrenceType.DAILY, durationDays = 14
+                )
+            ),
+            // Invalid: REACH_TARGET without a target value.
+            AiActionDto(AiActionType.CREATE_TARGET, draft = TargetDraft(parentRef = "n1", title = "Trees", trackingMode = TrackingMode.REACH_TARGET)),
+            // Invalid: a LATEST child under a parent that sums its children.
+            AiActionDto(
+                AiActionType.CREATE_TARGET,
+                draft = TargetDraft(parentRef = "n1", title = "Confidence", trackingMode = TrackingMode.REACH_TARGET, aggregation = Aggregation.LATEST, targetValue = 8.0)
+            ),
+            // Depends on a previewed draft, so it must wait with it.
+            AiActionDto(AiActionType.ADD_LOG, ref = "n2", value = 2.0)
+        )
+        val plan = executor.plan(tree, ctx)
+        assertTrue(plan.auto.isEmpty())
+        assertEquals(listOf(RiskTier.PREVIEW, RiskTier.PREVIEW, RiskTier.PREVIEW), plan.pending.map { it.tier })
+        assertEquals(listOf("Create “DSA Plan”", "Create “Arrays” under DSA Plan", "Log 2 questions on Arrays"), plan.pending.map { it.summary })
+        assertEquals(2, plan.rejected.size)
+        assertTrue(plan.rejected[0].reason.contains("needs a target value"))
+        assertTrue(plan.rejected[1].reason.contains("SUM aggregation"))
+        assertTrue(store.targets().isEmpty(), "nothing is written until the preview is confirmed")
+
+        executor.apply(plan.pending, now)
+        val root = store.targets().single { it.title == "DSA Plan" }
+        val arrays = store.targets().single { it.title == "Arrays" }
+        assertEquals(root.id, arrays.parentId)
+        assertEquals(today.plus(90, DateTimeUnit.DAY), root.endDate)
+        assertEquals(today.plus(13, DateTimeUnit.DAY), arrays.endDate)
+        val evaluation = store.evaluator().evaluate(root.id, today)
+        assertEquals(2.0, evaluation.currentValue)
+        assertEquals(2.0, evaluation.overallCurrentValue)
+
+        // One undo removes the whole tree and its log.
+        executor.undo(now)
+        assertTrue(store.targets().isEmpty())
+        assertTrue(store.logs().isEmpty())
+    }
+
+    @Test
+    fun executor_setStatusKeepsPausesAndArchivedAtInStep() {
+        val store = LocalStore()
+        store.upsertTarget(target("steps", "2026-11-01", mode = TrackingMode.REACH_TARGET, value = 10000.0, type = RecurrenceType.DAILY))
+        store.upsertTarget(target("video", "2026-11-20", end = "2026-11-25"))
+        val executor = ActionExecutor(store)
+        fun ctx(day: String) = ExecContext(date(day), now, timeZone = UTC)
+        fun set(id: String, status: TargetStatus, day: String) {
+            val plan = executor.plan(listOf(AiActionDto(AiActionType.SET_STATUS, ref = id, status = status)), ctx(day))
+            assertEquals(RiskTier.PREVIEW, plan.pending.single().tier)
+            executor.apply(plan.pending, now)
+        }
+
+        set("steps", TargetStatus.PAUSED, "2026-11-23")
+        val paused = store.target("steps")!!
+        assertEquals(TargetStatus.PAUSED, paused.status)
+        assertEquals(date("2026-11-23"), paused.pauses.single().start)
+        assertNull(paused.pauses.single().end)
+        assertEquals(PeriodStatus.NOT_DUE, store.evaluator().evaluate("steps", date("2026-11-24")).status)
+        assertEquals("steps is already paused.", executor.plan(listOf(AiActionDto(AiActionType.SET_STATUS, ref = "steps", status = TargetStatus.PAUSED)), ctx("2026-11-24")).rejected.single().reason)
+
+        set("steps", TargetStatus.ACTIVE, "2026-11-26")
+        val resumed = store.target("steps")!!
+        assertEquals(TargetStatus.ACTIVE, resumed.status)
+        assertEquals(date("2026-11-25"), resumed.pauses.single().end)
+        assertEquals(PeriodStatus.NOT_DUE, store.evaluator().evaluate("steps", date("2026-11-25")).status)
+        assertEquals(PeriodStatus.IN_PROGRESS, store.evaluator().evaluate("steps", date("2026-11-26")).status)
+
+        // Archiving sets archivedAt (which the evaluator reads) and leaves the deadline alone.
+        assertTrue(store.evaluator().evaluate("video", date("2026-11-28")).isOverdue)
+        set("video", TargetStatus.ARCHIVED, "2026-11-28")
+        val archived = store.target("video")!!
+        assertEquals(date("2026-11-28"), archived.archivedAt)
+        assertEquals(date("2026-11-25"), archived.endDate)
+        assertFalse(store.evaluator().evaluate("video", date("2026-11-29")).isOverdue)
+        assertEquals(PeriodStatus.NOT_DUE, store.evaluator().evaluate("video", date("2026-11-29")).status)
+
+        set("video", TargetStatus.ACTIVE, "2026-11-29")
+        assertNull(store.target("video")!!.archivedAt)
+    }
+
+    @Test
+    fun executor_markdownRescheduleEditAndDelete() {
+        val store = seededStore()
+        val executor = ActionExecutor(store)
+        val scoped = ExecContext(today, now, scopeTargetId = "seed-gym-lat-pulldown", logAliases = mapOf("l1" to "seed-log-lat-2"), timeZone = UTC)
+
+        val plan = executor.plan(
+            listOf(
+                AiActionDto(AiActionType.UPDATE_MARKDOWN, markdown = "- Pause 1s at the bottom"),
+                AiActionDto(AiActionType.UPDATE_MARKDOWN, markdown = "Rewritten", markdownMode = MarkdownEditMode.REPLACE),
+                AiActionDto(AiActionType.EDIT_LOG, logRef = "l1", value = 2.0),
+                AiActionDto(AiActionType.RESCHEDULE, skipDayOffset = 0, moveToDayOffset = 1),
+                AiActionDto(AiActionType.DELETE_TARGET, ref = "seed-gym-pull")
+            ),
+            scoped
+        )
+        assertEquals(
+            listOf("Add a note to Lat Pulldown", "Edit a log on Lat Pulldown: 1 → 2", "Move Pull Day from 2026-11-30 to 2026-12-01"),
+            plan.auto.map { it.summary }
+        )
+        assertEquals(listOf(RiskTier.PREVIEW, RiskTier.CONFIRM), plan.pending.map { it.tier })
+        assertEquals("Delete Pull Day and its 1 sub-target and 3 logs", plan.pending[1].summary)
+
+        executor.apply(plan.auto, now)
+        assertTrue(store.target("seed-gym-lat-pulldown")!!.details.endsWith("- Control the way up\n\n- Pause 1s at the bottom"))
+        // The exercise inherits its schedule, so the move lands on Pull Day and carries it along.
+        assertFalse(store.evaluator().evaluate("seed-gym-lat-pulldown", today).isDueOnDate)
+        assertTrue(store.evaluator().evaluate("seed-gym-lat-pulldown", today.plus(1, DateTimeUnit.DAY)).isDueOnDate)
+
+        executor.apply(listOf(plan.pending[1]), now)
+        assertNull(store.target("seed-gym-pull"))
+        assertNull(store.target("seed-gym-lat-pulldown"))
+        assertTrue(store.logsFor("seed-gym-lat-pulldown").isEmpty())
+
+        executor.undo(now)
+        assertNotNull(store.target("seed-gym-lat-pulldown"))
+        assertEquals(3, store.logsFor("seed-gym-lat-pulldown").size)
+    }
+
+    // ------------------------------------------------------------------ validator
+
+    @Test
+    fun validator_enforcesTheSpecRules() {
+        val parent = target("p", "2026-11-01", mode = TrackingMode.REACH_TARGET, value = 10.0, type = RecurrenceType.WEEKLY)
+        val child = target("c", "2026-11-01", parent = "p", mode = TrackingMode.REACH_TARGET, value = 2.0, type = RecurrenceType.DAILY)
+        val all = mapOf("p" to parent, "c" to child)
+        fun problems(t: com.olyxit.mellow.shared.model.Target, others: Map<String, com.olyxit.mellow.shared.model.Target> = all) =
+            TargetValidator.validate(t, others + (t.id to t))
+
+        assertTrue(problems(parent).isEmpty())
+        assertTrue(problems(child).isEmpty())
+
+        assertTrue(problems(child.copy(parentId = "missing")).any { "does not exist" in it })
+        val looped = parent.copy(parentId = "c")
+        assertTrue(problems(looped).any { "under itself" in it })
+        assertTrue(problems(target("x", "2026-11-01", type = RecurrenceType.INHERIT)).any { "INHERIT" in it })
+        assertTrue(problems(child.copy(aggregation = Aggregation.LATEST)).any { "SUM aggregation" in it })
+        assertTrue(problems(parent.copy(trackingMode = TrackingMode.STAY_UNDER, rollupMode = RollupMode.COMPLETED_CHILDREN)).any { "cannot be combined" in it })
+        assertTrue(problems(target("w", "2026-11-01", mode = TrackingMode.REACH_DOWN_TO, value = 70.0)).any { "LATEST or AVERAGE" in it })
+        assertTrue(problems(target("n", "2026-11-01", mode = TrackingMode.STAY_UNDER, type = RecurrenceType.MONTHLY)).any { "target value" in it })
+        // A counted parent may leave its target to the number of children.
+        assertTrue(problems(parent.copy(targetValue = null, rollupMode = RollupMode.COMPLETED_CHILDREN)).isEmpty())
+        assertTrue(problems(target("r", "2026-11-01", reminders = listOf("8am"))).any { "08:00" in it })
+        assertTrue(problems(target("e", "2026-11-10", end = "2026-11-01")).any { "before the start" in it })
+        assertTrue(problems(target("trip", "2026-11-01", mode = TrackingMode.STAY_UNDER, value = 500.0)).any { "end date" in it })
+    }
+
+    // ------------------------------------------------------------------ Milo end to end
+
+    private class FakeBridge(private val reply: (InferenceRequest) -> InferenceResult) : InferenceBridge {
+        val requests = ArrayList<InferenceRequest>()
+        override suspend fun generate(request: InferenceRequest): InferenceResult {
+            requests += request
+            return reply(request)
+        }
+    }
+
+    private fun aliasIn(prompt: String, title: String): String =
+        prompt.lines().first { it.contains("| $title") }.substringBefore(" |")
+
+    @Test
+    fun milo_demoSentence_appliesFourLogsOnDevice() = runTest {
+        val store = seededStore()
+        val bridge = FakeBridge { request ->
+            val food = aliasIn(request.prompt, "Food & Dining")
+            val lat = aliasIn(request.prompt, "Lat Pulldown")
+            val antibiotic = aliasIn(request.prompt, "Antibiotic")
+            InferenceResult(
+                """{"reply":"Lunch, three sets and your 8am dose are logged.","actions":[
+                {"type":"ADD_LOG","ref":"$food","value":15,"notes":"Lunch"},
+                {"type":"ADD_LOG","ref":"$lat","value":1,"metrics":[{"key":"weight_kg","value":10},{"key":"reps","value":12}]},
+                {"type":"ADD_LOG","ref":"$lat","value":1,"metrics":[{"key":"weight_kg","value":10},{"key":"reps","value":15}]},
+                {"type":"ADD_LOG","ref":"$lat","value":1,"metrics":[{"key":"weight_kg","value":15},{"key":"reps","value":15}]},
+                {"type":"ADD_LOG","ref":"$antibiotic","slot":"08:00"}]}""",
+                InferenceSource.ON_DEVICE
+            )
+        }
+        val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
+        milo.consent = CloudConsent.NEVER
+
+        val turn = milo.send("Spent $15 on lunch, Lat Pulldown 10kg×12, 10kg×15, 15kg×15, and took my 8am antibiotic.")
+
+        assertEquals(InferenceMode.ONLY_ON_DEVICE, bridge.requests.single().mode)
+        assertEquals("⚡ On-device · Apple Intelligence", turn.badge?.label)
+        assertEquals(5, turn.applied.size)
+        assertTrue(turn.pending.isEmpty() && turn.rejected.isEmpty())
+        assertTrue(turn.estimatedPromptTokens <= 2500)
+
+        val evaluator = store.evaluator()
+        assertEquals(PeriodStatus.ON_TRACK, evaluator.evaluate("seed-budget-food", today).status)
+        assertEquals(241.5, evaluator.evaluate("seed-budget-food", today).remaining)
+        assertEquals(PeriodStatus.COMPLETED, evaluator.evaluate("seed-gym-lat-pulldown", today).status)
+        assertEquals(PeriodStatus.COMPLETED, evaluator.evaluate("seed-gym-pull", today).status)
+        assertEquals(1.0, evaluator.evaluate("seed-meds-antibiotic", today).currentValue)
+        assertTrue(store.logsFor("seed-meds-antibiotic").single().slot == "08:00")
+
+        // One undo reverts the whole utterance.
+        assertEquals(turn.undoBatchId, milo.undo()?.id)
+        assertEquals(256.5, store.evaluator().evaluate("seed-budget-food", today).remaining)
+        assertEquals(PeriodStatus.IN_PROGRESS, store.evaluator().evaluate("seed-gym-lat-pulldown", today).status)
+    }
+
+    @Test
+    fun milo_planBuilder_isGatedPreviewedAndFallsBackOnRateLimit() = runTest {
+        val store = seededStore()
+        val bridge = FakeBridge { request ->
+            if (request.cloudModel == "gemini-4-hydrogen") throw InferenceException(InferenceException.Kind.RATE_LIMITED, "429")
+            InferenceResult(
+                """{"reply":"Here is a 2-phase plan.","actions":[
+                {"type":"CREATE_TARGET","draft":{"ref":"n1","title":"Spanish B1","trackingMode":"REACH_TARGET","targetValue":5,"unit":"lessons","recurrenceType":"WEEKLY","durationDays":56}},
+                {"type":"CREATE_TARGET","draft":{"ref":"n2","parentRef":"n1","title":"Basics","trackingMode":"REACH_TARGET","targetValue":1,"unit":"lessons","recurrenceType":"DAILY","durationDays":28}}]}""",
+                InferenceSource.IN_CLOUD
+            )
+        }
+        val milo = Milo(store, bridge, Platform.WEB, now = { now }, timeZone = UTC)
+
+        // Consent still ASK: nothing is sent.
+        val asked = milo.send("Build me a Spanish plan", deep = true)
+        assertEquals(RouteBlock.NEEDS_CLOUD_CONSENT, asked.blocked)
+        milo.consent = CloudConsent.NEVER
+        assertEquals(RouteBlock.CLOUD_DISABLED, milo.send("Build me a Spanish plan", deep = true).blocked)
+        milo.consent = CloudConsent.ALWAYS
+        milo.online = false
+        assertEquals("Plan Builder requires an internet connection.", milo.send("Build me a Spanish plan", deep = true).reply)
+        assertTrue(bridge.requests.isEmpty())
+
+        milo.online = true
+        val before = store.targets().size
+        val turn = milo.send("Build me a Spanish plan", deep = true)
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite"), bridge.requests.map { it.cloudModel })
+        assertTrue(bridge.requests.all { it.mode == InferenceMode.ONLY_IN_CLOUD })
+        assertEquals("☁️ Cloud · deep", turn.badge?.label)
+        assertTrue(turn.applied.isEmpty())
+        assertEquals(2, turn.pending.size)
+        assertEquals(before, store.targets().size)
+
+        assertNotNull(milo.confirm(turn.pending))
+        assertEquals(before + 2, store.targets().size)
+    }
+
+    @Test
+    fun milo_reportsCloudFallback_andOnDeviceUnavailable() = runTest {
+        val store = seededStore()
+        val cloud = FakeBridge { InferenceResult("""{"reply":"Nothing to log.","actions":[]}""", InferenceSource.IN_CLOUD) }
+        val milo = Milo(store, cloud, Platform.ANDROID, now = { now }, timeZone = UTC)
+        milo.consent = CloudConsent.ALWAYS
+        val turn = milo.send("How is my week?")
+        assertEquals(InferenceMode.PREFER_ON_DEVICE, cloud.requests.single().mode)
+        assertEquals("☁️ Cloud · fallback", turn.badge?.label)
+        assertNull(turn.undoBatchId)
+
+        val none = FakeBridge { throw InferenceException(InferenceException.Kind.ON_DEVICE_UNAVAILABLE, "no model") }
+        val locked = Milo(store, none, Platform.WEB, now = { now }, timeZone = UTC)
+        locked.consent = CloudConsent.NEVER
+        val failed = locked.send("Spent 15 on lunch")
+        assertNull(failed.badge)
+        assertEquals("no model", failed.error)
+        assertTrue(failed.reply.contains("nothing left your device"))
+    }
+
+    @Test
+    fun timeZoneIsOnlyUsedForToday() {
+        // 23:30 UTC on Nov 30 is already Dec 1 in Kolkata.
+        val store = seededStore()
+        val late = today.atTime(23, 30).toInstant(UTC)
+        val executor = ActionExecutor(store)
+        val kolkata = TimeZone.of("Asia/Kolkata")
+        val ctx = ExecContext(date("2026-12-01"), late, timeZone = kolkata)
+        val plan = executor.plan(listOf(AiActionDto(AiActionType.ADD_LOG, ref = "seed-budget-food", value = 5.0)), ctx)
+        assertEquals(date("2026-12-01"), plan.auto.single().logWrites.single().localDate)
+        assertEquals(log("seed-budget-food", "2026-12-01").localDate, plan.auto.single().logWrites.single().localDate)
+    }
+}
