@@ -1,0 +1,262 @@
+package com.olyxit.mellow.shared.store
+
+import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.model.LogIds
+import com.olyxit.mellow.shared.model.SyncRequest
+import com.olyxit.mellow.shared.model.SyncResponse
+import com.olyxit.mellow.shared.model.Target
+import com.olyxit.mellow.shared.model.TargetLog
+import kotlin.time.Instant
+import kotlinx.datetime.LocalDate
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.json.Json
+
+/** Where the JSON snapshot lives: a file on Android/iOS, IndexedDB or localStorage on Web. */
+interface SnapshotStorage {
+    fun read(): String?
+    fun write(json: String)
+}
+
+class InMemorySnapshotStorage(private var json: String? = null) : SnapshotStorage {
+    override fun read(): String? = json
+    override fun write(json: String) {
+        this.json = json
+    }
+}
+
+@Serializable
+data class StoreSnapshot(
+    val targets: List<Target> = emptyList(),
+    val logs: List<TargetLog> = emptyList(),
+    val pendingTargetIds: Set<String> = emptySet(),
+    val pendingLogIds: Set<String> = emptySet(),
+    val cursor: Long = 0
+)
+
+/**
+ * Offline-first store: an in-memory index, persisted as one JSON snapshot together with the
+ * outbox of rows not yet synced. Not thread-safe; call it from a single thread or dispatcher.
+ */
+class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage()) {
+
+    private val json = Json { ignoreUnknownKeys = true }
+    private val targets = LinkedHashMap<String, Target>()
+    private val logs = LinkedHashMap<String, TargetLog>()
+    private val pendingTargetIds = LinkedHashSet<String>()
+    private val pendingLogIds = LinkedHashSet<String>()
+    private var cursor: Long = 0
+    private var cachedEvaluator: TargetEvaluator? = null
+
+    init {
+        val saved = storage.read()
+        if (saved != null) {
+            val snapshot = runCatching { json.decodeFromString<StoreSnapshot>(saved) }.getOrNull()
+            if (snapshot != null) {
+                snapshot.targets.forEach { targets[it.id] = it }
+                snapshot.logs.forEach { logs[it.id] = it }
+                pendingTargetIds += snapshot.pendingTargetIds
+                pendingLogIds += snapshot.pendingLogIds
+                cursor = snapshot.cursor
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------- reads
+
+    fun targets(): List<Target> = targets.values.filter { !it.isDeleted }
+    fun target(id: String): Target? = targets[id]?.takeIf { !it.isDeleted }
+    fun childrenOf(parentId: String): List<Target> = targets().filter { it.parentId == parentId }.sortedBy { it.sortOrder }
+    fun logs(): List<TargetLog> = logs.values.filter { !it.isDeleted }
+    fun logsFor(targetId: String): List<TargetLog> = logs().filter { it.targetId == targetId }
+    fun log(id: String): TargetLog? = logs[id]?.takeIf { !it.isDeleted }
+    fun isEmpty(): Boolean = targets.isEmpty() && logs.isEmpty()
+    fun hasPendingChanges(): Boolean = pendingTargetIds.isNotEmpty() || pendingLogIds.isNotEmpty()
+
+    /** Evaluator over the current data; rebuilt after every change. */
+    fun evaluator(): TargetEvaluator =
+        cachedEvaluator ?: TargetEvaluator(targets.values, logs.values).also { cachedEvaluator = it }
+
+    // ---------------------------------------------------------------- writes
+
+    fun upsertTarget(target: Target) = upsertTargets(listOf(target))
+
+    fun upsertTargets(items: List<Target>) {
+        items.forEach {
+            targets[it.id] = it
+            pendingTargetIds += it.id
+        }
+        changed()
+    }
+
+    fun upsertLog(log: TargetLog) = upsertLogs(listOf(log))
+
+    fun upsertLogs(items: List<TargetLog>) {
+        items.forEach {
+            logs[it.id] = it
+            pendingLogIds += it.id
+        }
+        changed()
+    }
+
+    fun deleteLog(id: String, now: Instant) {
+        val existing = logs[id] ?: return
+        upsertLog(existing.copy(isDeleted = true, updatedAt = now))
+    }
+
+    /** Soft-deletes a target, all of its descendants and their logs. */
+    fun deleteTargetTree(id: String, now: Instant) {
+        val doomed = LinkedHashSet<String>()
+        fun walk(targetId: String) {
+            if (!doomed.add(targetId)) return
+            targets.values.filter { it.parentId == targetId }.forEach { walk(it.id) }
+        }
+        if (targets.containsKey(id)) walk(id)
+        if (doomed.isEmpty()) return
+        doomed.forEach { targetId ->
+            targets[targetId]?.let { targets[targetId] = it.copy(isDeleted = true, updatedAt = now) }
+            pendingTargetIds += targetId
+        }
+        logs.values.filter { it.targetId in doomed && !it.isDeleted }.forEach {
+            logs[it.id] = it.copy(isDeleted = true, updatedAt = now)
+            pendingLogIds += it.id
+        }
+        changed()
+    }
+
+    fun addLog(
+        targetId: String,
+        value: Double,
+        localDate: LocalDate,
+        now: Instant,
+        metrics: Map<String, Double> = emptyMap(),
+        notes: String = ""
+    ): TargetLog {
+        val log = TargetLog(
+            id = LogIds.random(),
+            targetId = targetId,
+            value = value,
+            loggedAt = now,
+            localDate = localDate,
+            metrics = metrics,
+            notes = notes,
+            updatedAt = now
+        )
+        upsertLog(log)
+        return log
+    }
+
+    /** Ticks a reminder slot. Idempotent: the same (target, day, slot) always maps to one log. */
+    fun logSlot(targetId: String, localDate: LocalDate, slot: String, now: Instant, value: Double = 1.0): TargetLog {
+        val id = LogIds.slot(targetId, localDate, slot)
+        logs[id]?.takeIf { !it.isDeleted }?.let { return it }
+        val log = TargetLog(
+            id = id,
+            targetId = targetId,
+            value = value,
+            loggedAt = now,
+            localDate = localDate,
+            slot = slot,
+            updatedAt = now
+        )
+        upsertLog(log)
+        return log
+    }
+
+    fun unlogSlot(targetId: String, localDate: LocalDate, slot: String, now: Instant) =
+        deleteLog(LogIds.slot(targetId, localDate, slot), now)
+
+    /** Writes or updates a connector bucket (e.g. one hour of steps). Idempotent per [externalId]. */
+    fun upsertExternalLog(targetId: String, externalId: String, value: Double, loggedAt: Instant, localDate: LocalDate, now: Instant): TargetLog {
+        val log = TargetLog(
+            id = LogIds.external(targetId, externalId),
+            targetId = targetId,
+            value = value,
+            loggedAt = loggedAt,
+            localDate = localDate,
+            externalId = externalId,
+            updatedAt = now
+        )
+        upsertLog(log)
+        return log
+    }
+
+    /** Logs of the most recent day before [onDate] that has any, in the order they were logged. */
+    fun lastSession(targetId: String, onDate: LocalDate): List<TargetLog> {
+        val earlier = logsFor(targetId).filter { it.localDate < onDate }
+        val lastDay = earlier.maxOfOrNull { it.localDate } ?: return emptyList()
+        return earlier.filter { it.localDate == lastDay }.sortedBy { it.loggedAt }
+    }
+
+    /** "Repeat Last Session": copies the previous session's values and metrics onto [onDate]. */
+    fun repeatLastSession(targetId: String, onDate: LocalDate, now: Instant): List<TargetLog> {
+        val copies = lastSession(targetId, onDate).map {
+            TargetLog(
+                id = LogIds.random(),
+                targetId = targetId,
+                value = it.value,
+                loggedAt = now,
+                localDate = onDate,
+                metrics = it.metrics,
+                updatedAt = now
+            )
+        }
+        if (copies.isNotEmpty()) upsertLogs(copies)
+        return copies
+    }
+
+    /** Replaces everything (used for demo seed data). Marks all rows as pending sync. */
+    fun replaceAll(newTargets: List<Target>, newLogs: List<TargetLog>) {
+        targets.clear()
+        logs.clear()
+        pendingTargetIds.clear()
+        pendingLogIds.clear()
+        cursor = 0
+        newTargets.forEach { targets[it.id] = it }
+        newLogs.forEach { logs[it.id] = it }
+        pendingTargetIds += targets.keys
+        pendingLogIds += logs.keys
+        changed()
+    }
+
+    // ---------------------------------------------------------------- sync
+
+    /** The outbox as a request. Pass the same request back to [applySyncResponse]. */
+    fun pendingSync(deviceId: String): SyncRequest = SyncRequest(
+        deviceId = deviceId,
+        cursor = cursor,
+        targets = pendingTargetIds.mapNotNull { targets[it] },
+        logs = pendingLogIds.mapNotNull { logs[it] }
+    )
+
+    /**
+     * Merges server rows (last write wins on updatedAt) and clears the outbox entries that were
+     * in [sent] and have not been edited again since.
+     */
+    fun applySyncResponse(sent: SyncRequest, response: SyncResponse) {
+        sent.targets.forEach { if (targets[it.id]?.updatedAt == it.updatedAt) pendingTargetIds -= it.id }
+        sent.logs.forEach { if (logs[it.id]?.updatedAt == it.updatedAt) pendingLogIds -= it.id }
+        response.targets.forEach { remote ->
+            val local = targets[remote.id]
+            if (local == null || remote.updatedAt >= local.updatedAt) targets[remote.id] = remote
+        }
+        response.logs.forEach { remote ->
+            val local = logs[remote.id]
+            if (local == null || remote.updatedAt >= local.updatedAt) logs[remote.id] = remote
+        }
+        cursor = response.cursor
+        changed()
+    }
+
+    fun snapshot(): StoreSnapshot = StoreSnapshot(
+        targets = targets.values.toList(),
+        logs = logs.values.toList(),
+        pendingTargetIds = pendingTargetIds.toSet(),
+        pendingLogIds = pendingLogIds.toSet(),
+        cursor = cursor
+    )
+
+    private fun changed() {
+        cachedEvaluator = null
+        storage.write(json.encodeToString(StoreSnapshot.serializer(), snapshot()))
+    }
+}
