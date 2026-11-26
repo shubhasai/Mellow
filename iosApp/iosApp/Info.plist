@@ -1,0 +1,36 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key>
+    <string>$(DEVELOPMENT_LANGUAGE)</string>
+    <key>CFBundleDisplayName</key>
+    <string>Mellow</string>
+    <key>CFBundleExecutable</key>
+    <string>$(EXECUTABLE_NAME)</string>
+    <key>CFBundleIdentifier</key>
+    <string>com.olyxit.mellow</string>
+    <key>CFBundleInfoDictionaryVersion</key>
+    <string>6.0</string>
+    <key>CFBundleName</key>
+    <string>$(PRODUCT_NAME)</string>
+    <key>CFBundlePackageType</key>
+    <string>$(PRODUCT_BUNDLE_PACKAGE_TYPE)</string>
+    <key>CFBundleShortVersionString</key>
+    <string>0.1.0</string>
+    <key>CFBundleVersion</key>
+    <string>1</string>
+    <key>LSRequiresIPhoneOS</key>
+    <true/>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>Mellow uses on-device speech recognition so you can log habits and tasks with your voice privately.</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Mellow needs microphone access for private on-device voice logging with Milo.</string>
+    <key>NSHealthShareUsageDescription</key>
+    <string>Mellow reads your steps, calories, sleep, and weight from Apple Health to track your wellness targets automatically.</string>
+    <key>NSHealthUpdateUsageDescription</key>
+    <string>Mellow may write logged wellness entries to Apple Health when you enable two-way sync.</string>
+    <key>UILaunchScreen</key>
+    <dict/>
+</dict>
+</plist>

@@ -1,0 +1,11 @@
+// Copy to firebase-config.js (gitignored) and populate from Firebase Console -> Web App
+export const firebaseConfig = {
+  apiKey: "REPLACE_WITH_WEB_API_KEY",
+  authDomain: "mellow-by-olyxit.firebaseapp.com",
+  projectId: "mellow-by-olyxit",
+  storageBucket: "mellow-by-olyxit.firebasestorage.app",
+  messagingSenderId: "000000000000",
+  appId: "1:000000000000:web:0000000000000000000000"
+};
+
+export const appCheckSiteKey = "REPLACE_WITH_RECAPTCHA_ENTERPRISE_SITE_KEY";

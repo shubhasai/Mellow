@@ -1,0 +1,39 @@
+# Gradle & Kotlin
+.gradle/
+**/build/
+.kotlin/
+kotlin-js-store/
+local.properties
+
+# IDE & OS
+.idea/
+*.iml
+.DS_Store
+*.swp
+
+# Android signing
+*.keystore
+*.jks
+
+# Xcode & iOS
+iosApp/xcuserdata/
+iosApp/*.xcodeproj/xcuserdata/
+iosApp/*.xcodeproj/project.xcworkspace/xcuserdata/
+iosApp/DerivedData/
+iosApp/Pods/
+
+# Web / Node / Firebase local state
+node_modules/
+.firebase/
+firebase-debug*.log
+ui-debug*.log
+
+# Secrets & live Firebase configs (keep *.example templates tracked)
+.env
+.env.*
+!.env.example
+.firebaserc
+composeApp/google-services.json
+iosApp/iosApp/GoogleService-Info.plist
+composeApp/src/wasmJsMain/resources/firebase-config.js
+server/service-account.json

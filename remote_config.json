@@ -1,0 +1,39 @@
+{
+  "parameters": {
+    "fast_model": {
+      "defaultValue": {
+        "value": "gemini-3.5-flash-lite"
+      },
+      "description": "Fast cloud fallback model for Hybrid Inference (PREFER_ON_DEVICE / HybridModel).",
+      "valueType": "STRING"
+    },
+    "deep_model": {
+      "defaultValue": {
+        "value": "gemini-4-hydrogen"
+      },
+      "description": "Cloud-only deep planner model for Plan Builder & Deep Coach.",
+      "valueType": "STRING"
+    },
+    "ios_input_token_budget": {
+      "defaultValue": {
+        "value": "2500"
+      },
+      "description": "PromptBuilder input token budget for Apple Foundation Models on iOS.",
+      "valueType": "NUMBER"
+    },
+    "android_input_token_budget": {
+      "defaultValue": {
+        "value": "2500"
+      },
+      "description": "PromptBuilder input token budget for Gemini Nano on Android.",
+      "valueType": "NUMBER"
+    },
+    "web_input_token_budget": {
+      "defaultValue": {
+        "value": "6000"
+      },
+      "description": "PromptBuilder input token budget for Gemini Nano in Chrome Web.",
+      "valueType": "NUMBER"
+    }
+  }
+}
