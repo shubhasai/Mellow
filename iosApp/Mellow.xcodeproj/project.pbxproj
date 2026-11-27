@@ -7,9 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		30D43D37D38D8955B4AB47AF /* MiloGenerable.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5B2D936456751554D73F8938 /* MiloGenerable.swift */; };
 		3B7852EC7A4AE7C10E04C45B /* FirebaseAuth in Frameworks */ = {isa = PBXBuildFile; productRef = AD87D392C02EAFB62343E9D3 /* FirebaseAuth */; };
 		3CD0FAB023970AF708D87E99 /* GoogleService-Info.plist in Resources */ = {isa = PBXBuildFile; fileRef = D780551ECCC5D10D7D1B3A71 /* GoogleService-Info.plist */; };
 		4145B41BE2FCBE0506DDAB8A /* FirebaseRemoteConfig in Frameworks */ = {isa = PBXBuildFile; productRef = 9DDB8782E0011D593E3C7ED2 /* FirebaseRemoteConfig */; };
+		6AEBD34CF03A6FC8A81A1510 /* SwiftFirebaseAiBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13F40A66B3750A30C6ED55E9 /* SwiftFirebaseAiBridge.swift */; };
 		727C798B2980F943345BC24D /* FirebaseAppCheck in Frameworks */ = {isa = PBXBuildFile; productRef = AC5154D79BB79F7377917CD6 /* FirebaseAppCheck */; };
 		7911678B5153B86BB69173E7 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9415882EB7308ACA324235FC /* ContentView.swift */; };
 		A08DD9725E104FB229C1F1F0 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = 148BB48C857E17754595D70F /* FirebaseMessaging */; };
@@ -18,10 +20,12 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		13F40A66B3750A30C6ED55E9 /* SwiftFirebaseAiBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftFirebaseAiBridge.swift; sourceTree = "<group>"; };
 		4F5F77BE0013F46BAB2FB459 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		5B2D936456751554D73F8938 /* MiloGenerable.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MiloGenerable.swift; sourceTree = "<group>"; };
 		5BB21D74C2B39A8424079E89 /* iOSApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = iOSApp.swift; sourceTree = "<group>"; };
 		9415882EB7308ACA324235FC /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
-		AD6665A828CB25FC388F60FE /* Mellow.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Mellow.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		AD6665A828CB25FC388F60FE /* Mellow.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Mellow.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D780551ECCC5D10D7D1B3A71 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -48,6 +52,8 @@
 				D780551ECCC5D10D7D1B3A71 /* GoogleService-Info.plist */,
 				4F5F77BE0013F46BAB2FB459 /* Info.plist */,
 				5BB21D74C2B39A8424079E89 /* iOSApp.swift */,
+				5B2D936456751554D73F8938 /* MiloGenerable.swift */,
+				13F40A66B3750A30C6ED55E9 /* SwiftFirebaseAiBridge.swift */,
 			);
 			path = iosApp;
 			sourceTree = "<group>";
@@ -104,8 +110,6 @@
 			attributes = {
 				BuildIndependentTargetsInParallel = YES;
 				LastUpgradeCheck = 1600;
-				TargetAttributes = {
-				};
 			};
 			buildConfigurationList = 9E0D5023FF855CA27089107A /* Build configuration list for PBXProject "Mellow" */;
 			developmentRegion = en;
@@ -157,7 +161,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "cd \"$SRCROOT/..\"\n./gradlew :composeApp:embedAndSignAppleFrameworkForXcode\n";
+			shellScript = "cd \"$SRCROOT/..\"\n# Xcode does not inherit the shell's JAVA_HOME and picks the newest installed JDK, which\n# can be newer than this Gradle/Kotlin toolchain supports. Prefer JDK 21, then 17.\nif [ -z \"$JAVA_HOME\" ]; then\n  for version in 21 17; do\n    candidate=$(/usr/libexec/java_home -v \"$version\" 2>/dev/null) || continue\n    if \"$candidate/bin/java\" -version 2>&1 | grep -q \"version \\\"$version\\.\"; then\n      export JAVA_HOME=\"$candidate\"\n      break\n    fi\n  done\nfi\necho \"Building the Kotlin framework with JAVA_HOME=${JAVA_HOME:-<system default>}\"\n./gradlew :composeApp:embedAndSignAppleFrameworkForXcode\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -167,6 +171,8 @@
 			buildActionMask = 2147483647;
 			files = (
 				7911678B5153B86BB69173E7 /* ContentView.swift in Sources */,
+				30D43D37D38D8955B4AB47AF /* MiloGenerable.swift in Sources */,
+				6AEBD34CF03A6FC8A81A1510 /* SwiftFirebaseAiBridge.swift in Sources */,
 				F3B4C9E871C85FDECCA87B5F /* iOSApp.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

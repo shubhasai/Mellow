@@ -1,15 +1,12 @@
+import ComposeApp
 import SwiftUI
-// import FirebaseCore
-// import FirebaseAppCheck
 
 @main
 struct iOSApp: App {
     init() {
-        // Phase 3: Enable App Check debug provider & FirebaseApp.configure()
-        // #if DEBUG
-        // AppCheck.setAppCheckProviderFactory(AppCheckDebugProviderFactory())
-        // #endif
-        // FirebaseApp.configure()
+        // Configures Firebase (App Check first) and hands the native services to the shared Kotlin
+        // code. This has to happen before the first Compose screen is created.
+        IosServices.shared.register(services: SwiftFirebaseAiBridge())
     }
 
     var body: some Scene {

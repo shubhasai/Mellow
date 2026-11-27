@@ -145,7 +145,9 @@ function modelFor(mode, cloudModel, responseJsonSchema) {
 function classifyError(error, mode) {
   const message = String(error?.message ?? error);
   const text = `${error?.code ?? ""} ${message}`.toLowerCase();
-  if (text.includes("429") || text.includes("resource_exhausted") || text.includes("quota")) return "RATE_LIMITED";
+  // An overloaded model counts as rate limited, so Plan Builder retries once on the fast model.
+  const busy = ["429", "resource_exhausted", "quota", "503", "high demand", "overloaded"];
+  if (busy.some((word) => text.includes(word))) return "RATE_LIMITED";
   if (mode === "ONLY_ON_DEVICE") return "ON_DEVICE_UNAVAILABLE";
   if (self.navigator && self.navigator.onLine === false) return "OFFLINE";
   return "OTHER";

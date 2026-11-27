@@ -524,4 +524,16 @@ class AiLayerTest {
         assertTrue(schema.contains("\"parentRef\":{\"type\":\"string\",\"enum\":[\"t1\""))
         assertTrue(!schema.contains("latest"))
     }
+
+    @Test
+    fun parser_acceptsMetricsWrittenAsAnObject() {
+        val parsed = AiResponseParser.parse(
+            """{"reply":"ok","actions":[
+                {"type":"ADD_LOG","ref":"a","metrics":{"key":"reps","value":12}},
+                {"type":"ADD_LOG","ref":"b","metrics":{"weight_kg":40,"reps":12}}]}"""
+        )
+        assertEquals(0, parsed.droppedActions)
+        assertEquals(listOf(Metric("reps", 12.0)), parsed.response.actions[0].metrics)
+        assertEquals(listOf(Metric("weight_kg", 40.0), Metric("reps", 12.0)), parsed.response.actions[1].metrics)
+    }
 }

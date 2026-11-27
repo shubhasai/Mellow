@@ -1,5 +1,6 @@
 package com.olyxit.mellow
 
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -25,11 +26,14 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.shared.ai.Milo
 import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
+import com.olyxit.mellow.shared.ai.Platform
 import com.olyxit.mellow.shared.model.CloudConsent
 import com.olyxit.mellow.shared.store.DemoSeedData
 import com.olyxit.mellow.shared.store.LocalStore
@@ -48,6 +52,7 @@ fun DebugHarness(modifier: Modifier = Modifier) {
     val store = remember { LocalStore(createSnapshotStorage()) }
     val milo = remember { Milo(store, createInferenceBridge(), currentPlatform()) }
     val scope = rememberCoroutineScope()
+    val focusManager = LocalFocusManager.current
     val lines = remember { mutableStateListOf<String>() }
     val listState = rememberLazyListState()
     var input by remember { mutableStateOf("Spent 15 on lunch and took my 8am antibiotic") }
@@ -83,6 +88,8 @@ fun DebugHarness(modifier: Modifier = Modifier) {
     fun send(deep: Boolean) {
         val message = input.trim()
         if (message.isEmpty() || busy) return
+        // Drop focus so the on-screen keyboard closes and the reply is visible.
+        focusManager.clearFocus()
         busy = true
         lines += ""
         lines += "You${if (deep) " (Plan Builder)" else ""}: $message"
@@ -104,7 +111,12 @@ fun DebugHarness(modifier: Modifier = Modifier) {
         val remote = fetchRemoteAiConfig()
         if (remote != null) {
             milo.config = remote
-            lines += "Remote Config applied: fast=${remote.fastModel}, deep=${remote.deepModel}, web budget=${remote.webInputTokenBudget}."
+            val budget = when (currentPlatform()) {
+                Platform.IOS -> remote.iosInputTokenBudget
+                Platform.ANDROID -> remote.androidInputTokenBudget
+                Platform.WEB -> remote.webInputTokenBudget
+            }
+            lines += "Remote Config applied: fast=${remote.fastModel}, deep=${remote.deepModel}, on-device budget=$budget."
         } else {
             lines += "Remote Config not available; using built-in defaults."
         }
@@ -113,7 +125,14 @@ fun DebugHarness(modifier: Modifier = Modifier) {
         if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)
     }
 
-    Column(modifier = modifier.fillMaxSize().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(
+        modifier = modifier
+            .fillMaxSize()
+            // Tapping anywhere outside the text field closes the keyboard.
+            .pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) }
+            .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
         Text("Milo debug harness · ${currentPlatformName()}", style = MaterialTheme.typography.titleMedium)
         OutlinedTextField(
             value = input,

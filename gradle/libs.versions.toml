@@ -12,6 +12,7 @@ logback = "1.5.18"
 google-services = "4.4.2"
 firebase-bom = "35.2.0"
 firebase-admin = "9.12.0"
+firebase-ai-ondevice = "16.0.0-beta08"
 android-compileSdk = "36"
 android-minSdk = "26"
 android-targetSdk = "36"
@@ -47,6 +48,8 @@ logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "lo
 
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase-bom" }
 firebase-ai = { module = "com.google.firebase:firebase-ai" }
+# Not in the BoM yet: provides the on-device (Gemini Nano / AICore) half of hybrid inference.
+firebase-ai-ondevice = { module = "com.google.firebase:firebase-ai-ondevice", version.ref = "firebase-ai-ondevice" }
 firebase-auth = { module = "com.google.firebase:firebase-auth" }
 firebase-config = { module = "com.google.firebase:firebase-config" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging" }

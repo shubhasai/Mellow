@@ -100,9 +100,24 @@ object AiResponseParser {
         val reply = (root["reply"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
         val rawActions = (root["actions"] as? JsonArray).orEmpty()
         val actions = rawActions.mapNotNull { element ->
-            runCatching { json.decodeFromJsonElement<AiActionDto>(element) }.getOrNull()
+            runCatching { json.decodeFromJsonElement<AiActionDto>(normalise(element)) }.getOrNull()
         }
         return ParsedResponse(AiResponse(reply, actions), rawActions.size - actions.size)
+    }
+
+    /**
+     * Models without constrained output sometimes write metrics as one object instead of a list:
+     * `{"key":"reps","value":12}` or `{"reps":12}`. Accept both rather than drop the action.
+     */
+    private fun normalise(action: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement {
+        val obj = action as? JsonObject ?: return action
+        val metrics = obj["metrics"] as? JsonObject ?: return action
+        val list = if (metrics.containsKey("key") && metrics.containsKey("value")) {
+            listOf(metrics)
+        } else {
+            metrics.entries.map { (key, value) -> JsonObject(mapOf("key" to JsonPrimitive(key), "value" to value)) }
+        }
+        return JsonObject(obj + ("metrics" to JsonArray(list)))
     }
 }
 

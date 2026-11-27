@@ -41,6 +41,18 @@ targets:
       - name: Compile Kotlin ComposeApp Framework
         script: |
           cd "$SRCROOT/.."
+          # Xcode does not inherit the shell's JAVA_HOME and picks the newest installed JDK, which
+          # can be newer than this Gradle/Kotlin toolchain supports. Prefer JDK 21, then 17.
+          if [ -z "$JAVA_HOME" ]; then
+            for version in 21 17; do
+              candidate=$(/usr/libexec/java_home -v "$version" 2>/dev/null) || continue
+              if "$candidate/bin/java" -version 2>&1 | grep -q "version \"$version\."; then
+                export JAVA_HOME="$candidate"
+                break
+              fi
+            done
+          fi
+          echo "Building the Kotlin framework with JAVA_HOME=${JAVA_HOME:-<system default>}"
           ./gradlew :composeApp:embedAndSignAppleFrameworkForXcode
     dependencies:
       - package: Firebase
