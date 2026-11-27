@@ -29,5 +29,8 @@ dependencyResolutionManagement {
 }
 
 include(":shared")
-include(":composeApp")
+// The sync server's Docker build passes -Pmellow.serverOnly=true and has no Android SDK.
+if (providers.gradleProperty("mellow.serverOnly").orNull != "true") {
+    include(":composeApp")
+}
 include(":server")

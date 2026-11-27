@@ -1,0 +1,9 @@
+.git
+.gradle
+.kotlin
+**/build
+composeApp
+iosApp
+kotlin-js-store
+local.properties
+*.md
