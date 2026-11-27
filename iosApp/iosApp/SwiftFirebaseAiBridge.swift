@@ -27,6 +27,9 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
   private let firebaseReady: Bool
   private let appCheckProvider: String
   private let monitor = NWPathMonitor()
+  private let voice = SwiftVoiceBridge()
+  private let health = SwiftHealthKitBridge()
+  private let reminders = SwiftReminderScheduler()
   private let stateLock = NSLock()
   private var online = true
 
@@ -161,6 +164,24 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
     stateLock.lock()
     defer { stateLock.unlock() }
     return online
+  }
+
+  // MARK: Voice, health and reminders
+
+  func startVoice(onPartial: @escaping (String) -> Void, onDone: @escaping (String?, String?) -> Void) {
+    voice.start(onPartial: onPartial, onDone: onDone)
+  }
+
+  func stopVoice() {
+    voice.stop()
+  }
+
+  func readHealth(days: Int32, onDone: @escaping (String?) -> Void) {
+    health.read(days: Int(days), onDone: onDone)
+  }
+
+  func scheduleReminders(json: String, onDone: @escaping (String) -> Void) {
+    reminders.schedule(json: json, onDone: onDone)
   }
 
   // MARK: Helpers

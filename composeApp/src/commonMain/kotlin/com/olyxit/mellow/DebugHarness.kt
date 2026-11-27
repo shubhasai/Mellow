@@ -34,6 +34,8 @@ import com.olyxit.mellow.shared.ai.Milo
 import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthSync
+import com.olyxit.mellow.shared.engine.ReminderPlanner
 import com.olyxit.mellow.shared.model.CloudConsent
 import com.olyxit.mellow.shared.store.DemoSeedData
 import com.olyxit.mellow.shared.store.LocalStore
@@ -59,6 +61,7 @@ fun DebugHarness(modifier: Modifier = Modifier) {
     var consent by remember { mutableStateOf(milo.consent) }
     var busy by remember { mutableStateOf(false) }
     var pending by remember { mutableStateOf<List<PlannedAction>>(emptyList()) }
+    var listening by remember { mutableStateOf(false) }
 
     fun today() = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault()).date
 
@@ -105,6 +108,68 @@ fun DebugHarness(modifier: Modifier = Modifier) {
         }
     }
 
+    fun toggleVoice() {
+        if (listening) {
+            stopVoice()
+            return
+        }
+        focusManager.clearFocus()
+        listening = true
+        lines += ""
+        lines += "Listening… press Stop when you are done."
+        startVoice(
+            onPartial = { heard -> input = heard },
+            onDone = { text, error ->
+                listening = false
+                if (text != null && text.isNotBlank()) {
+                    input = text
+                    lines += "Heard: $text"
+                    send(deep = false)
+                } else {
+                    lines += "  voice: ${error ?: "nothing was heard"}"
+                }
+            }
+        )
+    }
+
+    fun syncHealth() {
+        if (busy) return
+        busy = true
+        scope.launch {
+            try {
+                val read = readHealth(days = 7)
+                val zone = TimeZone.currentSystemDefault()
+                val result = HealthSync.apply(store, read.samples, Clock.System.now(), zone)
+                lines += ""
+                lines += "Health: ${read.samples.size} readings → ${result.logsWritten} logs on ${result.targetsTouched} target(s)" +
+                    if (result.manualLogsReplaced > 0) ", replacing ${result.manualLogsReplaced} hand-entered log(s)." else "."
+                read.samples.groupBy { it.source }.forEach { (source, list) ->
+                    lines += "  $source: ${list.size} buckets, latest ${list.maxBy { it.date }.date}"
+                }
+                read.message?.let { lines += "  $it" }
+            } catch (e: Throwable) {
+                lines += "  health failed: ${e.message}"
+            } finally {
+                busy = false
+            }
+        }
+    }
+
+    fun syncReminders() {
+        scope.launch {
+            val now = Clock.System.now().toLocalDateTime(TimeZone.currentSystemDefault())
+            val nowTime = now.hour.toString().padStart(2, '0') + ":" + now.minute.toString().padStart(2, '0')
+            val planned = ReminderPlanner.plan(store.evaluator(), now.date, nowTime, days = 7)
+            lines += ""
+            lines += "Reminders: " + try {
+                scheduleReminders(planned)
+            } catch (e: Throwable) {
+                "failed: ${e.message}"
+            }
+            planned.take(3).forEach { lines += "  ${it.date} ${it.time} · ${it.title}" }
+        }
+    }
+
     LaunchedEffect(Unit) {
         if (store.isEmpty()) seed() else lines += "Loaded ${store.targets().size} targets from local storage."
         lines += "Bridge: ${describeBridgeStatus()}"
@@ -144,6 +209,11 @@ fun DebugHarness(modifier: Modifier = Modifier) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { send(deep = false) }, enabled = !busy) { Text(if (busy) "Working…" else "Send") }
             Button(onClick = { send(deep = true) }, enabled = !busy) { Text("Plan Builder (cloud)") }
+            if (voiceAvailable()) {
+                OutlinedButton(onClick = { toggleVoice() }, enabled = listening || !busy) { Text(if (listening) "Stop" else "Voice") }
+            }
+            OutlinedButton(onClick = { syncHealth() }, enabled = !busy) { Text("Sync Health") }
+            OutlinedButton(onClick = { syncReminders() }) { Text("Schedule reminders") }
             OutlinedButton(
                 onClick = {
                     val batch = milo.confirm(pending)

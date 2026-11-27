@@ -17,6 +17,8 @@ import com.google.firebase.remoteconfig.remoteConfigSettings
 import com.olyxit.mellow.shared.ai.AiConfig
 import com.olyxit.mellow.shared.ai.InferenceBridge
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthRead
+import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.InMemorySnapshotStorage
 import com.olyxit.mellow.shared.store.SnapshotStorage
 import java.io.File
@@ -139,3 +141,11 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
 }
 
 actual fun isOnline(): Boolean = AndroidServices.isOnline()
+
+// Voice, health and local reminders are iOS-only for now (see the build timeline's cut-list).
+actual fun voiceAvailable(): Boolean = false
+actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) =
+    onDone(null, "Voice input is not available on Android yet.")
+actual fun stopVoice() {}
+actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on Android yet.")
+actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on Android yet."

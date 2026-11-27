@@ -9,6 +9,8 @@ import com.olyxit.mellow.shared.ai.InferenceRequest
 import com.olyxit.mellow.shared.ai.InferenceResult
 import com.olyxit.mellow.shared.ai.InferenceSource
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthRead
+import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.SnapshotStorage
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.Promise
@@ -113,3 +115,11 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? = try {
 } catch (e: Throwable) {
     null
 }
+
+// Voice, health and local reminders are iOS-only for now (see the build timeline's cut-list).
+actual fun voiceAvailable(): Boolean = false
+actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) =
+    onDone(null, "Voice input is not available on the web yet.")
+actual fun stopVoice() {}
+actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on the web yet.")
+actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on the web yet."

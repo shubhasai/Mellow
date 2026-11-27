@@ -1,0 +1,4 @@
+// Shared signing settings. Put your own team in Local.xcconfig (gitignored):
+//   DEVELOPMENT_TEAM = ABCDE12345
+CODE_SIGN_STYLE = Automatic
+#include? "Local.xcconfig"

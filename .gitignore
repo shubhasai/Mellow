@@ -40,3 +40,6 @@ server/service-account.json
 
 # Local assistant tooling
 .claude/
+
+# Per-developer Apple signing team
+iosApp/Local.xcconfig

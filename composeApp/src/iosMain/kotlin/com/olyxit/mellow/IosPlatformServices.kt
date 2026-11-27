@@ -9,13 +9,23 @@ import com.olyxit.mellow.shared.ai.InferenceRequest
 import com.olyxit.mellow.shared.ai.InferenceResult
 import com.olyxit.mellow.shared.ai.InferenceSource
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthRead
+import com.olyxit.mellow.shared.connect.HealthSample
+import com.olyxit.mellow.shared.engine.PlannedReminder
+import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.store.InMemorySnapshotStorage
 import com.olyxit.mellow.shared.store.SnapshotStorage
 import kotlin.coroutines.resume
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.datetime.LocalDate
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.doubleOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.put
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
@@ -50,6 +60,24 @@ interface IosNativeServices {
     fun fetchRemoteConfig(onDone: (String?) -> Unit)
 
     fun isOnline(): Boolean
+
+    /** On-device speech recognition. Callbacks arrive on the main thread; onDone fires once (text, error). */
+    fun startVoice(onPartial: (String) -> Unit, onDone: (String?, String?) -> Unit)
+
+    fun stopVoice()
+
+    /**
+     * HealthKit readings for the last [days] days as JSON:
+     * `{"samples":[{"source":"HEALTH_STEPS","date":"2026-11-27","hour":9,"value":640}],"message":null}`.
+     * `hour` is absent for daily values.
+     */
+    fun readHealth(days: Int, onDone: (String?) -> Unit)
+
+    /**
+     * Replaces the pending local notifications. [json] is a list of
+     * `{"id","title","body","year","month","day","hour","minute"}`. onDone gets a one-line summary.
+     */
+    fun scheduleReminders(json: String, onDone: (String) -> Unit)
 }
 
 /** Swift calls [register] from `iOSApp.init()` before the first screen is shown. */
@@ -132,3 +160,59 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
 }
 
 actual fun isOnline(): Boolean = IosServices.native?.isOnline() ?: true
+
+actual fun voiceAvailable(): Boolean = IosServices.native != null
+
+actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) {
+    val native = IosServices.native ?: return onDone(null, "Swift bridge not registered")
+    native.startVoice(onPartial, onDone)
+}
+
+actual fun stopVoice() {
+    IosServices.native?.stopVoice()
+}
+
+actual suspend fun readHealth(days: Int): HealthRead {
+    val native = IosServices.native ?: return HealthRead(emptyList(), "Swift bridge not registered")
+    val json = suspendCancellableCoroutine<String?> { continuation ->
+        native.readHealth(days) { value -> if (continuation.isActive) continuation.resume(value) }
+    } ?: return HealthRead(emptyList(), "HealthKit returned nothing.")
+    return runCatching {
+        val root = Json.parseToJsonElement(json).jsonObject
+        val samples = root["samples"]?.jsonArray.orEmpty().mapNotNull { element ->
+            val item = element.jsonObject
+            val source = runCatching { DataSource.valueOf(item.getValue("source").jsonPrimitive.content) }.getOrNull()
+            val value = item["value"]?.jsonPrimitive?.doubleOrNull
+            if (source == null || value == null) return@mapNotNull null
+            HealthSample(
+                source = source,
+                date = LocalDate.parse(item.getValue("date").jsonPrimitive.content),
+                hour = item["hour"]?.jsonPrimitive?.intOrNull,
+                value = value
+            )
+        }
+        HealthRead(samples, root["message"]?.jsonPrimitive?.contentOrNull)
+    }.getOrElse { HealthRead(emptyList(), "Could not read the HealthKit reply: ${it.message}") }
+}
+
+actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
+    val native = IosServices.native ?: return "Swift bridge not registered"
+    val json = buildJsonArray {
+        for (reminder in reminders) {
+            val (hour, minute) = reminder.time.split(":").map { it.toIntOrNull() ?: 0 }.let { it[0] to it.getOrElse(1) { 0 } }
+            add(buildJsonObject {
+                put("id", reminder.id)
+                put("title", reminder.title)
+                put("body", "Due at ${reminder.time}. Tap to log it in Mellow.")
+                put("year", reminder.date.year)
+                put("month", reminder.date.monthNumber)
+                put("day", reminder.date.day)
+                put("hour", hour)
+                put("minute", minute)
+            })
+        }
+    }.toString()
+    return suspendCancellableCoroutine { continuation ->
+        native.scheduleReminders(json) { summary -> if (continuation.isActive) continuation.resume(summary) }
+    }
+}

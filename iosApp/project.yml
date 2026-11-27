@@ -30,6 +30,15 @@ targets:
         NSMicrophoneUsageDescription: Mellow needs microphone access for private on-device voice logging with Milo.
         NSHealthShareUsageDescription: Mellow reads your steps, calories, sleep, and weight from Apple Health to track your wellness targets automatically.
         NSHealthUpdateUsageDescription: Mellow may write logged wellness entries to Apple Health when you enable two-way sync.
+    entitlements:
+      path: iosApp/Mellow.entitlements
+      properties:
+        com.apple.developer.healthkit: true
+    # Signing.xcconfig optionally includes the gitignored Local.xcconfig, which holds your
+    # DEVELOPMENT_TEAM so it survives `xcodegen generate` without being committed.
+    configFiles:
+      Debug: Signing.xcconfig
+      Release: Signing.xcconfig
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.olyxit.mellow
