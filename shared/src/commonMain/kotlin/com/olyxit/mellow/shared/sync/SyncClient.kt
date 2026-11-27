@@ -32,7 +32,7 @@ class SyncClient(
     baseUrl: String,
     /** A fresh Firebase ID token for the signed-in user, or null. */
     private val idToken: suspend () -> String?,
-    /** The signed-in user's id. When given, a change of user re-queues all local rows first. */
+    /** The signed-in user's id. When given, a change of user or server re-queues all local rows first. */
     private val userId: (suspend () -> String?)? = null
 ) {
     private val base = baseUrl.trimEnd('/')
@@ -40,7 +40,8 @@ class SyncClient(
 
     suspend fun sync(): SyncOutcome {
         val token = idToken() ?: return SyncOutcome.NotSignedIn
-        userId?.invoke()?.let(store::adoptAccount)
+        // The cursor belongs to one user on one server; a change of either starts over.
+        userId?.invoke()?.let { store.adoptAccount("$it@$base") }
         val request = store.pendingSync(store.deviceId)
         val reply = try {
             transport.post("$base/sync", token, json.encodeToString(SyncRequest.serializer(), request))

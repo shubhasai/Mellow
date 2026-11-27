@@ -37,6 +37,7 @@ private fun jsHttpPost(url: String, bearer: String, body: String): Promise<JsStr
 private fun jsAccount(): Promise<JsString> = js("window.mellowBridge.account()")
 private fun jsSignInWithGoogle(): Promise<JsString> = js("window.mellowBridge.signInWithGoogle()")
 private fun jsSignOut(): Promise<JsString> = js("window.mellowBridge.signOut()")
+private fun jsWantsLocalSync(): Boolean = js("new URLSearchParams(window.location.search).has('localSync')")
 private fun jsIsLocalhost(): Boolean = js("['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)")
 private fun jsOnline(): Boolean = js("window.navigator.onLine !== false")
 private fun jsStorageGet(key: String): String? = js("window.localStorage.getItem(key)")
@@ -132,7 +133,9 @@ actual fun stopVoice() {}
 actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on the web yet.")
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on the web yet."
 
-actual fun syncBaseUrl(): String = if (jsIsLocalhost()) "http://localhost:8081" else PRODUCTION_SYNC_URL
+// The live server allows localhost:8080, so local runs share data with the phones. Open the page
+// with ?localSync=1 to use a sync server running on this machine (port 8081) instead.
+actual fun syncBaseUrl(): String = if (jsIsLocalhost() && jsWantsLocalSync()) "http://localhost:8081" else PRODUCTION_SYNC_URL
 
 actual fun createSyncTransport(): SyncTransport = SyncTransport { url, bearerToken, jsonBody ->
     awaitBridge()

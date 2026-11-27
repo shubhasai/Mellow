@@ -47,7 +47,7 @@ expect suspend fun readHealth(days: Int): HealthRead
 /** Replaces this device's pending local notifications with [reminders]; returns a one-line summary. */
 expect suspend fun scheduleReminders(reminders: List<PlannedReminder>): String
 
-/** The production sync server. Web on localhost talks to a server on port 8081 instead. */
+/** The production sync server. Web on localhost can use a local one instead with ?localSync=1. */
 const val PRODUCTION_SYNC_URL = "https://api-mellow.olyxit.com"
 
 /** Where this build syncs to. */
