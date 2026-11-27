@@ -1,0 +1,24 @@
+[Unit]
+Description=Mellow sync server
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mellow
+WorkingDirectory=/opt/mellow
+Environment=PORT=8081
+Environment=FIREBASE_PROJECT_ID=mellow-by-olyxit
+Environment=MELLOW_DB=/var/lib/mellow/mellow.db
+# Push reminders are optional: the server only sends them when this key file exists.
+Environment=GOOGLE_APPLICATION_CREDENTIALS=/opt/mellow/service-account.json
+ExecStart=/usr/bin/java -Xmx256m -jar /opt/mellow/server-all.jar
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/var/lib/mellow
+
+[Install]
+WantedBy=multi-user.target

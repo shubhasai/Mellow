@@ -66,6 +66,8 @@ fun DebugHarness(modifier: Modifier = Modifier) {
     var pending by remember { mutableStateOf<List<PlannedAction>>(emptyList()) }
     var listening by remember { mutableStateOf(false) }
     var account by remember { mutableStateOf<Account?>(null) }
+    var discardConfirmed by remember { mutableStateOf(false) }
+    var healthUpload by remember { mutableStateOf(store.syncHealthData) }
 
     fun describe(who: Account?) = when {
         who == null -> "nobody"
@@ -81,12 +83,29 @@ fun DebugHarness(modifier: Modifier = Modifier) {
             try {
                 val before = account?.uid
                 val signingOut = account?.isGuest == false
+                if (signingOut) {
+                    // The data on this device belongs to the account being left. Upload what is
+                    // still waiting, then remove it so it cannot end up in the next user's account.
+                    sync.sync()
+                    val unsaved = store.pendingCount + store.heldBackHealthCount
+                    if (unsaved > 0 && !discardConfirmed) {
+                        discardConfirmed = true
+                        lines += ""
+                        lines += "Sign-out: $unsaved change(s) on this device are not uploaded and would be lost. Press Sign out again to discard them."
+                        return@launch
+                    }
+                }
+                discardConfirmed = false
                 val result = if (signingOut) signOutToGuest() else signInWithGoogle()
                 account = result.account ?: account
+                if (signingOut && result.error == null) {
+                    store.clearForFreshPull()
+                    pending = emptyList()
+                }
                 lines += ""
                 lines += when {
                     result.error != null -> "Sign-in: ✗ ${result.error}"
-                    signingOut -> "Signed out. Continuing as a guest; local data is kept."
+                    signingOut -> "Signed out. This device's copy of the account's data was removed; you are now a guest with nothing stored."
                     result.account?.uid == before -> "Signed in as ${describe(result.account)}. Your guest data now belongs to this account."
                     else -> "Signed in as ${describe(result.account)}, an existing Mellow account. " +
                         "Sync merges this device into it; Wipe & pull replaces this device's data with the account's."
@@ -204,7 +223,9 @@ fun DebugHarness(modifier: Modifier = Modifier) {
                     lines += "Wiped local data (nothing queued for upload). ${store.targets().size} targets left."
                 }
                 val waiting = store.pendingCount
-                lines += "Sync → ${syncBaseUrl()} ($waiting row(s) waiting)"
+                val held = store.heldBackHealthCount
+                lines += "Sync → ${syncBaseUrl()} ($waiting row(s) waiting" +
+                    (if (held > 0) ", $held health reading(s) kept on this device" else "") + ")"
                 lines += when (val outcome = sync.sync()) {
                     is SyncOutcome.Synced ->
                         "  ✓ uploaded ${outcome.uploaded}, downloaded ${outcome.downloaded}. Now ${store.targets().size} targets, ${store.pendingCount} waiting."
@@ -283,6 +304,11 @@ fun DebugHarness(modifier: Modifier = Modifier) {
             OutlinedButton(onClick = { toggleAccount() }, enabled = !busy) {
                 Text(if (account?.isGuest == false) "Sign out (${account?.label ?: "Google"})" else "Sign in with Google")
             }
+            OutlinedButton(onClick = {
+                healthUpload = !healthUpload
+                store.syncHealthData = healthUpload
+                lines += if (healthUpload) "Health readings will be uploaded with the next sync." else "Health readings now stay on this device."
+            }) { Text("Health upload: ${if (healthUpload) "on" else "off"}") }
             OutlinedButton(onClick = { runSync(wipeFirst = false) }, enabled = !busy) { Text("Sync") }
             OutlinedButton(onClick = { runSync(wipeFirst = true) }, enabled = !busy) { Text("Wipe & pull") }
             OutlinedButton(

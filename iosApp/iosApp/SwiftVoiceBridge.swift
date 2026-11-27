@@ -11,6 +11,8 @@ final class SwiftVoiceBridge {
   private var task: SFSpeechRecognitionTask?
   private var onDone: ((String?, String?) -> Void)?
   private var latest = ""
+  /// Counts recordings, so a late fallback from one cannot end the next.
+  private var session = 0
 
   /// Callbacks arrive on the main thread. `onDone` fires exactly once with (text, error).
   func start(onPartial: @escaping (String) -> Void, onDone: @escaping (String?, String?) -> Void) {
@@ -21,6 +23,7 @@ final class SwiftVoiceBridge {
       }
       self.onDone = onDone
       self.latest = ""
+      self.session += 1
       SFSpeechRecognizer.requestAuthorization { status in
         guard status == .authorized else {
           self.finish(text: nil, error: "Speech recognition is not allowed. Enable it in Settings → Mellow.")
@@ -45,7 +48,9 @@ final class SwiftVoiceBridge {
       guard self.onDone != nil else { return }
       self.stopAudio()
       // If the recognizer never reports a final result, hand back what was heard so far.
+      let stopped = self.session
       DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+        guard self.session == stopped else { return }
         self.finish(text: self.latest.isEmpty ? nil : self.latest, error: self.latest.isEmpty ? "Nothing was heard." : nil)
       }
     }

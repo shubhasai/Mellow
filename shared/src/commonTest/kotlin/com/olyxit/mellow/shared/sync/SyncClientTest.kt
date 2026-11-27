@@ -112,4 +112,32 @@ class SyncClientTest {
         assertEquals(0L, cursors.last())
         assertEquals(0, store.pendingCount)
     }
+
+    @Test
+    fun healthReadingsStayOnTheDeviceUntilTheUserOptsIn() = runTest {
+        val store = seededStore()
+        val target = store.targets().first()
+        val uploadedLogIds = ArrayList<String>()
+        val client = SyncClient(store, { _, _, body ->
+            val request = json.decodeFromString(SyncRequest.serializer(), body)
+            uploadedLogIds += request.logs.map { it.id }
+            TransportReply(200, json.encodeToString(SyncResponse.serializer(), SyncResponse(cursor = 1)))
+        }, "https://sync.example", idToken = { "t" })
+        client.sync()
+        uploadedLogIds.clear()
+        // The demo data already contains a few connector readings; they are held back too.
+        val heldBefore = store.heldBackHealthCount
+
+        val reading = store.upsertExternalLog(target.id, "health:steps:2026-11-30", 6400.0, T0, today, T0)
+        val manual = store.addLog(target.id, 1.0, today, T0)
+        client.sync()
+        assertEquals(listOf(manual.id), uploadedLogIds)
+        assertEquals(heldBefore + 1, store.heldBackHealthCount)
+        assertEquals(0, store.pendingCount)
+
+        store.syncHealthData = true
+        client.sync()
+        assertTrue(reading.id in uploadedLogIds)
+        assertEquals(0, store.heldBackHealthCount)
+    }
 }

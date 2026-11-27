@@ -77,6 +77,11 @@ import Foundation
     @Guide(description: "In days: 8 weeks is 56.")
     var durationDays: Int?
     var reminderTimes: [String]?
+    var tags: [String]?
+    @Guide(.anyOf(["SUM", "LATEST", "AVERAGE"]))
+    var aggregation: String?
+    @Guide(.anyOf(["SUM_LOGS", "COMPLETED_CHILDREN"]))
+    var rollupMode: String?
     var details: String?
   }
 #endif

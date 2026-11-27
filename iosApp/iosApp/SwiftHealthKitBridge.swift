@@ -111,9 +111,23 @@ final class SwiftHealthKitBridge {
       sortDescriptors: [SortDescriptor(\.endDate)]
     )
     let asleep = Set(HKCategoryValueSleepAnalysis.allAsleepValues.map(\.rawValue))
+    // A watch and a phone can both record the same night. Merge overlapping stretches first so
+    // the time is counted once.
+    let stretches = try await descriptor.result(for: store)
+      .filter { asleep.contains($0.value) && $0.endDate >= start }
+      .map { (start: $0.startDate, end: $0.endDate) }
+      .sorted { $0.start < $1.start }
+    var merged: [(start: Date, end: Date)] = []
+    for stretch in stretches {
+      if let last = merged.last, stretch.start < last.end {
+        merged[merged.count - 1].end = max(last.end, stretch.end)
+      } else {
+        merged.append(stretch)
+      }
+    }
     var hoursByDay: [String: Double] = [:]
-    for sample in try await descriptor.result(for: store) where asleep.contains(sample.value) && sample.endDate >= start {
-      hoursByDay[Self.day(sample.endDate), default: 0] += sample.endDate.timeIntervalSince(sample.startDate) / 3600
+    for stretch in merged {
+      hoursByDay[Self.day(stretch.end), default: 0] += stretch.end.timeIntervalSince(stretch.start) / 3600
     }
     return hoursByDay.sorted { $0.key < $1.key }.map {
       Sample(source: "HEALTH_SLEEP", date: $0.key, hour: nil, value: ($0.value * 100).rounded() / 100)

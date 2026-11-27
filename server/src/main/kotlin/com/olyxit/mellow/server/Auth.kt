@@ -59,8 +59,10 @@ class FirebaseIdTokenVerifier(
 
     @Synchronized
     private fun keyFor(keyId: String): PublicKey? {
-        val stale = nowSeconds() - keysFetchedAt > CERTIFICATE_TTL_SECONDS
-        if (stale || keyId !in keys) {
+        val age = nowSeconds() - keysFetchedAt
+        // An unknown key id usually means Google rotated its keys, so refetch, but not more than
+        // once a minute: otherwise made-up key ids would turn every request into a fetch.
+        if (age > CERTIFICATE_TTL_SECONDS || (keyId !in keys && age > UNKNOWN_KEY_REFETCH_SECONDS)) {
             keys = fetchKeys()
             keysFetchedAt = nowSeconds()
         }
@@ -74,6 +76,7 @@ class FirebaseIdTokenVerifier(
 
     companion object {
         private const val CERTIFICATE_TTL_SECONDS = 3600L
+        private const val UNKNOWN_KEY_REFETCH_SECONDS = 60L
         private const val CLOCK_SKEW_SECONDS = 300L
         private const val CERTIFICATES_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
 

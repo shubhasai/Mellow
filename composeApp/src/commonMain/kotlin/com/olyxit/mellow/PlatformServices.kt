@@ -74,7 +74,7 @@ expect suspend fun currentAccount(): Account?
  */
 expect suspend fun signInWithGoogle(): SignInResult
 
-/** Signs out and continues as a fresh guest. Local data stays on the device. */
+/** Signs out and continues as a fresh guest. The caller clears the local store, which belonged to the old account. */
 expect suspend fun signOutToGuest(): SignInResult
 
 /** Placeholder until a platform's native bridge is written. */

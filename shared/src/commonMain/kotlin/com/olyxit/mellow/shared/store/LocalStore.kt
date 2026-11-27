@@ -35,6 +35,8 @@ data class StoreSnapshot(
     val deviceId: String = "",
     /** The signed-in user the cursor and outbox belong to. Blank until the first sync. */
     val accountId: String = "",
+    /** Whether readings from the health connector may be uploaded. Off unless the user opts in. */
+    val syncHealthData: Boolean = false,
     /** Local only; never sent to the server. */
     val undoJournal: List<UndoBatch> = emptyList()
 )
@@ -69,6 +71,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private var cursor: Long = 0
     private var storedDeviceId: String = ""
     private var accountId: String = ""
+    private var healthUploadAllowed = false
     private val undoJournal = ArrayList<UndoBatch>()
     private var cachedEvaluator: TargetEvaluator? = null
 
@@ -84,6 +87,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
                 cursor = snapshot.cursor
                 storedDeviceId = snapshot.deviceId
                 accountId = snapshot.accountId
+                healthUploadAllowed = snapshot.syncHealthData
                 undoJournal += snapshot.undoJournal
             }
         }
@@ -278,8 +282,27 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
             return storedDeviceId
         }
 
-    /** How many rows are waiting to be uploaded. */
-    val pendingCount: Int get() = pendingTargetIds.size + pendingLogIds.size
+    /**
+     * Health readings (logs written by a health connector) stay on this device unless the user
+     * opts in. While this is off they are kept in the outbox but never sent; turning it on
+     * uploads them with the next sync.
+     */
+    var syncHealthData: Boolean
+        get() = healthUploadAllowed
+        set(value) {
+            if (healthUploadAllowed != value) {
+                healthUploadAllowed = value
+                changed()
+            }
+        }
+
+    private fun isHeldBack(logId: String): Boolean = !syncHealthData && logs[logId]?.externalId != null
+
+    /** How many rows the next sync will upload. */
+    val pendingCount: Int get() = pendingTargetIds.size + pendingLogIds.count { !isHeldBack(it) }
+
+    /** Health readings waiting on this device because health upload is off. */
+    val heldBackHealthCount: Int get() = pendingLogIds.count { isHeldBack(it) }
 
     /**
      * Forgets all local rows without queueing anything for upload, and rewinds the cursor so the
@@ -320,7 +343,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         deviceId = deviceId,
         cursor = cursor,
         targets = pendingTargetIds.mapNotNull { targets[it] },
-        logs = pendingLogIds.mapNotNull { logs[it] }
+        logs = pendingLogIds.filterNot(::isHeldBack).mapNotNull { logs[it] }
     )
 
     /**
@@ -350,6 +373,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         cursor = cursor,
         deviceId = storedDeviceId,
         accountId = accountId,
+        syncHealthData = syncHealthData,
         undoJournal = undoJournal.toList()
     )
 
