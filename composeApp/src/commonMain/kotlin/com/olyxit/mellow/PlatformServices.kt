@@ -1,5 +1,6 @@
 package com.olyxit.mellow
 
+import com.olyxit.mellow.shared.ai.AiConfig
 import com.olyxit.mellow.shared.ai.InferenceBridge
 import com.olyxit.mellow.shared.ai.InferenceException
 import com.olyxit.mellow.shared.ai.InferenceRequest
@@ -18,6 +19,12 @@ expect fun createSnapshotStorage(): SnapshotStorage
 
 /** A one-line, human-readable description of the bridge's state, for the debug screen. */
 expect suspend fun describeBridgeStatus(): String
+
+/** Model ids and token budgets from Firebase Remote Config, or null when they could not be fetched. */
+expect suspend fun fetchRemoteAiConfig(): AiConfig?
+
+/** Whether the device currently has a network connection. */
+expect fun isOnline(): Boolean
 
 /** Placeholder until a platform's native bridge is written. */
 class NotWiredBridge(private val platformName: String) : InferenceBridge {

@@ -2,6 +2,7 @@
 
 package com.olyxit.mellow
 
+import com.olyxit.mellow.shared.ai.AiConfig
 import com.olyxit.mellow.shared.ai.InferenceBridge
 import com.olyxit.mellow.shared.ai.InferenceException
 import com.olyxit.mellow.shared.ai.InferenceRequest
@@ -17,6 +18,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -26,6 +28,7 @@ import kotlinx.serialization.json.put
 private fun jsBridgeLoaded(): Boolean = js("typeof window.mellowBridge !== 'undefined'")
 private fun jsGenerate(request: String): Promise<JsString> = js("window.mellowBridge.generate(request)")
 private fun jsStatus(): Promise<JsString> = js("window.mellowBridge.status()")
+private fun jsOnline(): Boolean = js("window.navigator.onLine !== false")
 private fun jsStorageGet(key: String): String? = js("window.localStorage.getItem(key)")
 private fun jsStorageSet(key: String, value: String): Unit = js("window.localStorage.setItem(key, value)")
 
@@ -89,4 +92,24 @@ actual suspend fun describeBridgeStatus(): String = try {
     ).joinToString(" · ") + (text("error")?.let { " · error=$it" } ?: "")
 } catch (e: Throwable) {
     "bridge unavailable: ${e.message}"
+}
+
+actual fun isOnline(): Boolean = runCatching { jsOnline() }.getOrDefault(true)
+
+actual suspend fun fetchRemoteAiConfig(): AiConfig? = try {
+    awaitBridge()
+    val status = Json.parseToJsonElement(jsStatus().await<JsString>().toString()).jsonObject
+    val remote = status["config"]?.jsonObject
+    val defaults = AiConfig()
+    fun text(key: String) = remote?.get(key)?.jsonPrimitive?.contentOrNull?.takeIf { it.isNotBlank() }
+    fun int(key: String) = remote?.get(key)?.jsonPrimitive?.intOrNull?.takeIf { it > 0 }
+    if (remote == null) null else defaults.copy(
+        fastModel = text("fast_model") ?: defaults.fastModel,
+        deepModel = text("deep_model") ?: defaults.deepModel,
+        iosInputTokenBudget = int("ios_input_token_budget") ?: defaults.iosInputTokenBudget,
+        androidInputTokenBudget = int("android_input_token_budget") ?: defaults.androidInputTokenBudget,
+        webInputTokenBudget = int("web_input_token_budget") ?: defaults.webInputTokenBudget
+    )
+} catch (e: Throwable) {
+    null
 }

@@ -71,6 +71,11 @@ fun DebugHarness(modifier: Modifier = Modifier) {
         turn.pending.forEach { lines += "  ? [${it.tier}] ${it.summary}" }
         turn.rejected.forEach { lines += "  ✗ ${it.action.type}: ${it.reason}" }
         turn.error?.let { lines += "  error: $it" }
+        if (turn.droppedActions > 0) lines += "  ✗ ${turn.droppedActions} malformed action(s) skipped"
+        turn.rawModelText?.let { raw ->
+            val flat = raw.replace('\n', ' ')
+            lines += "  raw: " + if (flat.length > 2000) flat.take(2000) + " … (${flat.length} chars, cut for display)" else flat
+        }
         if (turn.pending.isNotEmpty()) lines += "  → ${turn.pending.size} action(s) waiting: press Confirm pending."
         pending = turn.pending
     }
@@ -83,6 +88,7 @@ fun DebugHarness(modifier: Modifier = Modifier) {
         lines += "You${if (deep) " (Plan Builder)" else ""}: $message"
         scope.launch {
             try {
+                milo.online = isOnline()
                 show(milo.send(message, deep = deep))
             } catch (e: Throwable) {
                 lines += "  failed: ${e.message}"
@@ -95,6 +101,13 @@ fun DebugHarness(modifier: Modifier = Modifier) {
     LaunchedEffect(Unit) {
         if (store.isEmpty()) seed() else lines += "Loaded ${store.targets().size} targets from local storage."
         lines += "Bridge: ${describeBridgeStatus()}"
+        val remote = fetchRemoteAiConfig()
+        if (remote != null) {
+            milo.config = remote
+            lines += "Remote Config applied: fast=${remote.fastModel}, deep=${remote.deepModel}, web budget=${remote.webInputTokenBudget}."
+        } else {
+            lines += "Remote Config not available; using built-in defaults."
+        }
     }
     LaunchedEffect(lines.size) {
         if (lines.isNotEmpty()) listState.animateScrollToItem(lines.lastIndex)

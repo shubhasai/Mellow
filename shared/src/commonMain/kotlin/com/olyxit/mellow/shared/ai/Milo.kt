@@ -47,7 +47,11 @@ data class MiloTurn(
     val rejected: List<RejectedAction> = emptyList(),
     val blocked: RouteBlock? = null,
     val error: String? = null,
-    val estimatedPromptTokens: Int = 0
+    val estimatedPromptTokens: Int = 0,
+    /** Exactly what the model returned, for the debug screen. */
+    val rawModelText: String? = null,
+    /** Actions the parser had to skip because they were malformed. */
+    val droppedActions: Int = 0
 )
 
 /**
@@ -92,13 +96,16 @@ class Milo(
             PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep)
         )
 
+        // Constrain references to the aliases this prompt actually lists.
+        val schema = AiSchema.forAliases(prompt.targetAliases.keys)
+
         val result = try {
             try {
-                bridge.generate(InferenceRequest(mode, decision.cloudModel, prompt.text))
+                bridge.generate(InferenceRequest(mode, decision.cloudModel, prompt.text, schema))
             } catch (e: InferenceException) {
                 // The deep model has a small daily quota; fall back to the fast one once.
                 if (deep && e.kind == InferenceException.Kind.RATE_LIMITED) {
-                    bridge.generate(InferenceRequest(mode, config.fastModel, prompt.text))
+                    bridge.generate(InferenceRequest(mode, config.fastModel, prompt.text, schema))
                 } else {
                     throw e
                 }
@@ -119,7 +126,12 @@ class Milo(
         val plan = executor.plan(parsed.response.actions, ctx)
         val batch = executor.apply(plan.auto, at)
 
-        val reply = parsed.response.reply.ifBlank { if (plan.auto.isNotEmpty()) "Done." else "I didn't catch anything to change." }
+        // Never let the model claim a change that the executor refused.
+        val nothingAccepted = plan.auto.isEmpty() && plan.pending.isEmpty() && plan.rejected.isNotEmpty()
+        val reply = when {
+            nothingAccepted -> plan.rejected.map { it.reason }.distinct().joinToString(" ") + " Nothing was changed."
+            else -> parsed.response.reply.ifBlank { if (plan.auto.isNotEmpty()) "Done." else "I didn't catch anything to change." }
+        }
         history.addLast(ChatTurn(message, reply))
         while (history.size > 2) history.removeFirst()
 
@@ -130,7 +142,9 @@ class Milo(
             undoBatchId = batch?.id,
             pending = plan.pending,
             rejected = plan.rejected,
-            estimatedPromptTokens = prompt.estimatedTokens
+            estimatedPromptTokens = prompt.estimatedTokens,
+            rawModelText = result.text,
+            droppedActions = parsed.droppedActions
         )
     }
 

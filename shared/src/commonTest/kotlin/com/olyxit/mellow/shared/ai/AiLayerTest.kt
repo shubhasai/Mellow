@@ -120,7 +120,8 @@ class AiLayerTest {
         val prompt = PromptBuilder.build(store.evaluator(), PromptRequest(ChatScope.GLOBAL, "Spent 15 on lunch", today, 6000))
         val byId = prompt.targetAliases.entries.associate { (alias, id) -> id to alias }
 
-        assertTrue("seed-budget-food" in byId)
+        assertEquals("food_dining", byId["seed-budget-food"])
+        assertEquals(byId.size, byId.values.toSet().size)
         assertTrue("seed-gym-lat-pulldown" in byId)
         assertTrue("seed-meds-antibiotic" in byId)
         // Later DSA phases are not due yet, so they stay out of the prompt.
@@ -140,7 +141,7 @@ class AiLayerTest {
             store.evaluator(),
             PromptRequest(ChatScope.TARGET_SCOPED, "How do I progress?", today, 2500, targetId = "seed-gym-lat-pulldown")
         )
-        assertEquals("seed-gym-lat-pulldown", prompt.targetAliases["t1"])
+        assertEquals("seed-gym-lat-pulldown", prompt.targetAliases["lat_pulldown"])
         assertTrue(prompt.text.contains("## Form cues"))
         assertEquals(3, prompt.logAliases.size)
         assertTrue(prompt.text.contains("weight_kg=15, reps=15"))
@@ -156,11 +157,11 @@ class AiLayerTest {
 
         val roomy = PromptBuilder.build(store.evaluator(), request.copy(inputTokenBudget = 100_000))
         assertFalse(roomy.trimmed)
-        assertTrue(roomy.text.contains("Earlier in this conversation"))
+        assertTrue(roomy.text.contains("Already handled earlier"))
 
         val tight = PromptBuilder.build(store.evaluator(), request.copy(inputTokenBudget = 2500))
         assertTrue(tight.trimmed)
-        assertFalse(tight.text.contains("Earlier in this conversation"))
+        assertFalse(tight.text.contains("Already handled earlier"))
         assertTrue(tight.estimatedTokens <= 2500)
 
         val tiny = PromptBuilder.build(store.evaluator(), request.copy(inputTokenBudget = 900))
@@ -511,5 +512,16 @@ class AiLayerTest {
         val plan = executor.plan(listOf(AiActionDto(AiActionType.ADD_LOG, ref = "seed-budget-food", value = 5.0)), ctx)
         assertEquals(date("2026-12-01"), plan.auto.single().logWrites.single().localDate)
         assertEquals(log("seed-budget-food", "2026-12-01").localDate, plan.auto.single().logWrites.single().localDate)
+    }
+
+    @Test
+    fun schemaLimitsTargetRefsToListedAliases() {
+        val schema = AiSchema.forAliases(listOf("t1", "t2"))
+        val root = kotlinx.serialization.json.Json.parseToJsonElement(schema) as kotlinx.serialization.json.JsonObject
+        assertEquals(listOf("mentions", "actions", "reply"), (root["properties"] as kotlinx.serialization.json.JsonObject).keys.toList())
+        assertEquals(4, Regex("\"additionalProperties\":false").findAll(schema).count())
+        assertTrue(schema.contains("\"ref\":{\"type\":\"string\",\"enum\":[\"t1\",\"t2\",\"n1\""))
+        assertTrue(schema.contains("\"parentRef\":{\"type\":\"string\",\"enum\":[\"t1\""))
+        assertTrue(!schema.contains("latest"))
     }
 }

@@ -51,8 +51,12 @@ function init() {
     if (appCheckSiteKey && !appCheckSiteKey.startsWith("REPLACE_")) {
       try {
         const { initializeAppCheck, ReCaptchaEnterpriseProvider } = await import(cdn("app-check"));
-        // On localhost the SDK prints a debug token to the console; register it in the Firebase console.
-        if (isLocalHost()) self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+        // localhost is an allowed domain on the reCAPTCHA key, so local runs use the real provider.
+        // Open the page with ?appCheckDebug=1 to use a debug token instead (printed to the console;
+        // register it in the Firebase console), e.g. for a browser where reCAPTCHA is blocked.
+        if (isLocalHost() && new URLSearchParams(self.location.search).has("appCheckDebug")) {
+          self.FIREBASE_APPCHECK_DEBUG_TOKEN = true;
+        }
         initializeAppCheck(app, {
           provider: new ReCaptchaEnterpriseProvider(appCheckSiteKey),
           isTokenAutoRefreshEnabled: true,
@@ -108,7 +112,8 @@ async function onDeviceAvailability() {
 }
 
 function modelFor(mode, cloudModel, responseJsonSchema) {
-  const key = `${mode}|${cloudModel}`;
+  // The schema is part of the key: it lists the target aliases of the current prompt.
+  const key = `${mode}|${cloudModel}|${responseJsonSchema ?? ""}`;
   let model = state.models.get(key);
   if (!model) {
     const { InferenceMode, getGenerativeModel } = state.sdk;
@@ -131,6 +136,7 @@ function modelFor(mode, cloudModel, responseJsonSchema) {
       }
     }
     model = getGenerativeModel(state.ai, params);
+    if (state.models.size >= 16) state.models.clear();
     state.models.set(key, model);
   }
   return model;
@@ -145,13 +151,33 @@ function classifyError(error, mode) {
   return "OTHER";
 }
 
+// A small on-device model can occasionally run away inside constrained output and never finish.
+// Give up after this long so the app is never left on "Working…". Cloud-only calls get longer:
+// the deep model has been seen to take close to a minute on a plan.
+const GENERATE_TIMEOUT_MS = 60_000;
+const CLOUD_TIMEOUT_MS = 180_000;
+
+function withTimeout(promise, ms) {
+  let timer;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`The model did not answer within ${ms / 1000} seconds.`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
 async function generate(requestJson) {
   let request;
+  const started = performance.now();
   try {
     request = JSON.parse(requestJson);
     await init();
+    console.info(`[mellow] generate start: mode=${request.mode}, prompt=${request.prompt.length} chars`);
     const model = modelFor(request.mode, request.cloudModel, request.responseJsonSchema);
-    const result = await model.generateContent(request.prompt);
+    const result = await withTimeout(
+      model.generateContent(request.prompt),
+      request.mode === "ONLY_IN_CLOUD" ? CLOUD_TIMEOUT_MS : GENERATE_TIMEOUT_MS,
+    );
+    console.info(`[mellow] generate done in ${Math.round(performance.now() - started)} ms`);
     const response = result.response;
 
     // Prefer what the SDK reports. Only when it reports nothing do we infer from the mode.
@@ -172,7 +198,7 @@ async function generate(requestJson) {
       modelVersion: response.modelVersion ?? null,
     });
   } catch (error) {
-    console.error("[mellow] generate failed", error);
+    console.error(`[mellow] generate failed after ${Math.round(performance.now() - started)} ms`, error);
     return JSON.stringify({
       ok: false,
       kind: classifyError(error, request?.mode),

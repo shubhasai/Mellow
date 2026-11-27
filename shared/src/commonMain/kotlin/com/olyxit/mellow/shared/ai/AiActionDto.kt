@@ -108,20 +108,39 @@ object AiResponseParser {
 
 /** JSON Schema for [AiResponse], passed to engines that support constrained output. */
 object AiSchema {
-    val RESPONSE_JSON_SCHEMA: String = """
-        {"type":"object","required":["reply","actions"],"properties":{
-        "reply":{"type":"string"},
-        "actions":{"type":"array","items":{"type":"object","required":["type"],"properties":{
+    private const val MAX_DRAFT_REFS = 20
+    private const val ANY_STRING = """{"type":"string"}"""
+
+    /** Schema that accepts any string as a target reference. */
+    val RESPONSE_JSON_SCHEMA: String = build(ANY_STRING)
+
+    /**
+     * Schema whose target references can only be one of [targetAliases] (the aliases listed in the
+     * prompt) or a draft ref (n1, n2, ...). With constrained decoding a small on-device model then
+     * cannot invent a reference such as a title or "latest".
+     */
+    fun forAliases(targetAliases: Collection<String>): String {
+        val allowed = targetAliases + (1..MAX_DRAFT_REFS).map { "n$it" }
+        return build("""{"type":"string","enum":[${allowed.joinToString(",") { "\"$it\"" }}]}""")
+    }
+
+    // Every object forbids extra properties. Without that, Gemini Nano sometimes opens a made-up
+    // property name and then emits whitespace until it is cut off, which looks like a hang.
+    // Property order matters too: see the note on PromptBuilder.INSTRUCTIONS.
+    private fun build(targetRef: String): String = """
+        {"type":"object","additionalProperties":false,"required":["mentions","actions","reply"],"properties":{
+        "mentions":{"type":"array","items":{"type":"string"}},
+        "actions":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["type"],"properties":{
         "type":{"type":"string","enum":["ADD_LOG","EDIT_LOG","DELETE_LOG","CREATE_TARGET","UPDATE_TARGET","UPDATE_MARKDOWN","RESCHEDULE","SET_STATUS","DELETE_TARGET"]},
-        "ref":{"type":"string"},"logRef":{"type":"string"},"value":{"type":"number"},"dayOffset":{"type":"integer"},
+        "ref":$targetRef,"logRef":{"type":"string"},"value":{"type":"number"},"dayOffset":{"type":"integer"},
         "slot":{"type":"string"},
-        "metrics":{"type":"array","items":{"type":"object","required":["key","value"],"properties":{"key":{"type":"string"},"value":{"type":"number"}}}},
+        "metrics":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["key","value"],"properties":{"key":{"type":"string","enum":["weight_kg","reps","duration_min","distance_km"]},"value":{"type":"number"}}}},
         "notes":{"type":"string"},"markdown":{"type":"string"},
         "markdownMode":{"type":"string","enum":["APPEND","REPLACE"]},
         "skipDayOffset":{"type":"integer"},"moveToDayOffset":{"type":"integer"},
         "status":{"type":"string","enum":["ACTIVE","PAUSED","ARCHIVED"]},
-        "draft":{"type":"object","properties":{
-        "ref":{"type":"string"},"parentRef":{"type":"string"},"title":{"type":"string"},
+        "draft":{"type":"object","additionalProperties":false,"properties":{
+        "ref":{"type":"string"},"parentRef":$targetRef,"title":{"type":"string"},
         "tags":{"type":"array","items":{"type":"string"}},
         "trackingMode":{"type":"string","enum":["CHECKLIST","REACH_TARGET","REACH_DOWN_TO","STAY_UNDER"]},
         "aggregation":{"type":"string","enum":["SUM","LATEST","AVERAGE"]},
@@ -133,6 +152,7 @@ object AiSchema {
         "daysOfMonth":{"type":"array","items":{"type":"integer"}},
         "startDayOffset":{"type":"integer"},"durationDays":{"type":"integer"},
         "reminderTimes":{"type":"array","items":{"type":"string"}},"details":{"type":"string"}}}
-        }}}}}
+        }}},
+        "reply":{"type":"string"}}}
     """.trimIndent().replace("\n", "")
 }
