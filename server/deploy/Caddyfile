@@ -1,5 +1,0 @@
-# Caddy fetches and renews the HTTPS certificate on its own.
-api-mellow.olyxit.com {
-	encode gzip
-	reverse_proxy 127.0.0.1:8081
-}
