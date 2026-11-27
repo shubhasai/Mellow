@@ -31,6 +31,10 @@ data class StoreSnapshot(
     val pendingTargetIds: Set<String> = emptySet(),
     val pendingLogIds: Set<String> = emptySet(),
     val cursor: Long = 0,
+    /** Random id for this install, sent with every sync. Blank until first generated. */
+    val deviceId: String = "",
+    /** The signed-in user the cursor and outbox belong to. Blank until the first sync. */
+    val accountId: String = "",
     /** Local only; never sent to the server. */
     val undoJournal: List<UndoBatch> = emptyList()
 )
@@ -63,6 +67,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private val pendingTargetIds = LinkedHashSet<String>()
     private val pendingLogIds = LinkedHashSet<String>()
     private var cursor: Long = 0
+    private var storedDeviceId: String = ""
+    private var accountId: String = ""
     private val undoJournal = ArrayList<UndoBatch>()
     private var cachedEvaluator: TargetEvaluator? = null
 
@@ -76,6 +82,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
                 pendingTargetIds += snapshot.pendingTargetIds
                 pendingLogIds += snapshot.pendingLogIds
                 cursor = snapshot.cursor
+                storedDeviceId = snapshot.deviceId
+                accountId = snapshot.accountId
                 undoJournal += snapshot.undoJournal
             }
         }
@@ -260,6 +268,53 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
 
     // ---------------------------------------------------------------- sync
 
+    /** A random id for this install, created on first use and kept across restarts and resets. */
+    val deviceId: String
+        get() {
+            if (storedDeviceId.isBlank()) {
+                storedDeviceId = LogIds.random()
+                changed()
+            }
+            return storedDeviceId
+        }
+
+    /** How many rows are waiting to be uploaded. */
+    val pendingCount: Int get() = pendingTargetIds.size + pendingLogIds.size
+
+    /**
+     * Forgets all local rows without queueing anything for upload, and rewinds the cursor so the
+     * next sync downloads everything again. Unlike [replaceAll], nothing is pushed to the server.
+     */
+    fun clearForFreshPull() {
+        targets.clear()
+        logs.clear()
+        pendingTargetIds.clear()
+        pendingLogIds.clear()
+        cursor = 0
+        undoJournal.clear()
+        changed()
+    }
+
+    /**
+     * Call before syncing as [userId]. The cursor and the outbox only make sense for one account,
+     * so when the user changes (a guest signs in to an existing account, say) every local row is
+     * queued again and the cursor rewinds: the next sync merges this device into the new account.
+     * Returns true when that happened.
+     */
+    fun adoptAccount(userId: String): Boolean {
+        if (userId == accountId) return false
+        // A cursor with no recorded owner comes from before accounts were tracked; treat it as foreign.
+        val switched = accountId.isNotBlank() || cursor != 0L
+        accountId = userId
+        if (switched) {
+            cursor = 0
+            pendingTargetIds += targets.keys
+            pendingLogIds += logs.keys
+        }
+        changed()
+        return switched
+    }
+
     /** The outbox as a request. Pass the same request back to [applySyncResponse]. */
     fun pendingSync(deviceId: String): SyncRequest = SyncRequest(
         deviceId = deviceId,
@@ -293,6 +348,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         pendingTargetIds = pendingTargetIds.toSet(),
         pendingLogIds = pendingLogIds.toSet(),
         cursor = cursor,
+        deviceId = storedDeviceId,
+        accountId = accountId,
         undoJournal = undoJournal.toList()
     )
 

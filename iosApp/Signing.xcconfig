@@ -1,4 +1,7 @@
 // Shared signing settings. Put your own team in Local.xcconfig (gitignored):
 //   DEVELOPMENT_TEAM = ABCDE12345
+// For Google sign-in, also add REVERSED_CLIENT_ID from GoogleService-Info.plist there:
+//   GOOGLE_REVERSED_CLIENT_ID = com.googleusercontent.apps.1234-abcd
 CODE_SIGN_STYLE = Automatic
+GOOGLE_REVERSED_CLIENT_ID = com.olyxit.mellow.google-signin-not-configured
 #include? "Local.xcconfig"

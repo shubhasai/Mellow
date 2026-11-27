@@ -7,6 +7,9 @@ packages:
   Firebase:
     url: https://github.com/firebase/firebase-ios-sdk
     from: 12.13.0
+  GoogleSignIn:
+    url: https://github.com/google/GoogleSignIn-iOS
+    from: 9.0.0
 targets:
   Mellow:
     type: application
@@ -26,6 +29,12 @@ targets:
         UILaunchScreen: {}
         # Required by Compose Multiplatform; the app throws at launch without it.
         CADisableMinimumFrameDurationOnPhone: true
+        # Google sign-in comes back through this scheme. The value is REVERSED_CLIENT_ID from
+        # GoogleService-Info.plist; set GOOGLE_REVERSED_CLIENT_ID in the gitignored Local.xcconfig.
+        CFBundleURLTypes:
+          - CFBundleTypeRole: Editor
+            CFBundleURLSchemes:
+              - "$(GOOGLE_REVERSED_CLIENT_ID)"
         NSSpeechRecognitionUsageDescription: Mellow uses on-device speech recognition so you can log habits and tasks with your voice privately.
         NSMicrophoneUsageDescription: Mellow needs microphone access for private on-device voice logging with Milo.
         NSHealthShareUsageDescription: Mellow reads your steps, calories, sleep, and weight from Apple Health to track your wellness targets automatically.
@@ -74,3 +83,5 @@ targets:
         product: FirebaseRemoteConfig
       - package: Firebase
         product: FirebaseMessaging
+      - package: GoogleSignIn
+        product: GoogleSignIn

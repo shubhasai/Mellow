@@ -15,6 +15,7 @@
 		6AEBD34CF03A6FC8A81A1510 /* SwiftFirebaseAiBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 13F40A66B3750A30C6ED55E9 /* SwiftFirebaseAiBridge.swift */; };
 		727C798B2980F943345BC24D /* FirebaseAppCheck in Frameworks */ = {isa = PBXBuildFile; productRef = AC5154D79BB79F7377917CD6 /* FirebaseAppCheck */; };
 		7911678B5153B86BB69173E7 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9415882EB7308ACA324235FC /* ContentView.swift */; };
+		7B073F58A450C19B5C274542 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = DE67E4093E1CF7B5B0E1884A /* GoogleSignIn */; };
 		A08DD9725E104FB229C1F1F0 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = 148BB48C857E17754595D70F /* FirebaseMessaging */; };
 		B8CB42748989BC3F495D8A0C /* FirebaseAILogic in Frameworks */ = {isa = PBXBuildFile; productRef = BCD5DFBA3DC745CDEAC0BF1F /* FirebaseAILogic */; };
 		DD556CD1050176FDF9DEC29E /* SwiftReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0DDE820446B6C74CE1DCC6 /* SwiftReminderScheduler.swift */; };
@@ -47,6 +48,7 @@
 				3B7852EC7A4AE7C10E04C45B /* FirebaseAuth in Frameworks */,
 				4145B41BE2FCBE0506DDAB8A /* FirebaseRemoteConfig in Frameworks */,
 				A08DD9725E104FB229C1F1F0 /* FirebaseMessaging in Frameworks */,
+				7B073F58A450C19B5C274542 /* GoogleSignIn in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -119,6 +121,7 @@
 				AD87D392C02EAFB62343E9D3 /* FirebaseAuth */,
 				9DDB8782E0011D593E3C7ED2 /* FirebaseRemoteConfig */,
 				148BB48C857E17754595D70F /* FirebaseMessaging */,
+				DE67E4093E1CF7B5B0E1884A /* GoogleSignIn */,
 			);
 			productName = Mellow;
 			productReference = AD6665A828CB25FC388F60FE /* Mellow.app */;
@@ -149,6 +152,7 @@
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
 				17094AEEAF57C3016E8CB86F /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */,
+				B7AB71A8D0E3254B97E0F250 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = CD9FD64BC1122727E9E7F7C4 /* Products */;
@@ -407,6 +411,14 @@
 				minimumVersion = 12.13.0;
 			};
 		};
+		B7AB71A8D0E3254B97E0F250 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/google/GoogleSignIn-iOS";
+			requirement = {
+				kind = upToNextMajorVersion;
+				minimumVersion = 9.0.0;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -434,6 +446,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 17094AEEAF57C3016E8CB86F /* XCRemoteSwiftPackageReference "firebase-ios-sdk" */;
 			productName = FirebaseAILogic;
+		};
+		DE67E4093E1CF7B5B0E1884A /* GoogleSignIn */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = B7AB71A8D0E3254B97E0F250 /* XCRemoteSwiftPackageReference "GoogleSignIn-iOS" */;
+			productName = GoogleSignIn;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

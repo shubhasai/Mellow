@@ -12,6 +12,7 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         AndroidServices.init(applicationContext)
+        AndroidServices.attach(this)
         setContent {
             App()
         }

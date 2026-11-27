@@ -9,10 +9,13 @@ kotlinx-serialization = "1.10.0"
 kotlinx-datetime = "0.8.0"
 ktor = "3.6.2"
 logback = "1.5.18"
+sqlite-jdbc = "3.50.3.0"
 google-services = "4.4.2"
 firebase-bom = "35.2.0"
 firebase-admin = "9.12.0"
 firebase-ai-ondevice = "16.0.0-beta08"
+androidx-credentials = "1.5.0"
+googleid = "1.1.1"
 android-compileSdk = "36"
 android-minSdk = "26"
 android-targetSdk = "36"
@@ -44,12 +47,16 @@ ktor-server-cors = { module = "io.ktor:ktor-server-cors-jvm", version.ref = "kto
 ktor-server-status-pages = { module = "io.ktor:ktor-server-status-pages-jvm", version.ref = "ktor" }
 ktor-server-test-host = { module = "io.ktor:ktor-server-test-host-jvm", version.ref = "ktor" }
 
+sqlite-jdbc = { module = "org.xerial:sqlite-jdbc", version.ref = "sqlite-jdbc" }
 logback-classic = { module = "ch.qos.logback:logback-classic", version.ref = "logback" }
 
 firebase-bom = { module = "com.google.firebase:firebase-bom", version.ref = "firebase-bom" }
 firebase-ai = { module = "com.google.firebase:firebase-ai" }
 # Not in the BoM yet: provides the on-device (Gemini Nano / AICore) half of hybrid inference.
 firebase-ai-ondevice = { module = "com.google.firebase:firebase-ai-ondevice", version.ref = "firebase-ai-ondevice" }
+androidx-credentials = { module = "androidx.credentials:credentials", version.ref = "androidx-credentials" }
+androidx-credentials-play = { module = "androidx.credentials:credentials-play-services-auth", version.ref = "androidx-credentials" }
+googleid = { module = "com.google.android.libraries.identity.googleid:googleid", version.ref = "googleid" }
 firebase-auth = { module = "com.google.firebase:firebase-auth" }
 firebase-config = { module = "com.google.firebase:firebase-config" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging" }

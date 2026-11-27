@@ -68,6 +68,9 @@ kotlin {
             implementation(libs.firebase.ai.ondevice)
             implementation(libs.firebase.appcheck.debug)
             implementation(libs.firebase.appcheck.playintegrity)
+            implementation(libs.androidx.credentials)
+            implementation(libs.androidx.credentials.play)
+            implementation(libs.googleid)
         }
     }
 }

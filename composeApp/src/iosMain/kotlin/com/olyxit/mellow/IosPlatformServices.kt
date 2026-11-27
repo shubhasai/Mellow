@@ -15,6 +15,8 @@ import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.store.InMemorySnapshotStorage
 import com.olyxit.mellow.shared.store.SnapshotStorage
+import com.olyxit.mellow.shared.sync.SyncTransport
+import com.olyxit.mellow.shared.sync.TransportReply
 import kotlin.coroutines.resume
 import kotlinx.cinterop.BetaInteropApi
 import kotlinx.cinterop.ExperimentalForeignApi
@@ -78,6 +80,21 @@ interface IosNativeServices {
      * `{"id","title","body","year","month","day","hour","minute"}`. onDone gets a one-line summary.
      */
     fun scheduleReminders(json: String, onDone: (String) -> Unit)
+
+    /** A fresh Firebase ID token for the signed-in user, or null. */
+    fun idToken(onDone: (String?) -> Unit)
+
+    /** JSON POST with a bearer token. onDone gets (HTTP status as text, or "0" if unreachable; body). */
+    fun httpPost(url: String, bearerToken: String, body: String, onDone: (String, String) -> Unit)
+
+    /** The signed-in user as `{"uid","isGuest","label"}`, or null. */
+    fun account(): String?
+
+    /** Google sign-in. onDone gets (account JSON as in [account], error message); the error is null on success. */
+    fun signInWithGoogle(onDone: (String?, String?) -> Unit)
+
+    /** Signs out and continues as a new guest. Same callback shape as [signInWithGoogle]. */
+    fun signOut(onDone: (String?, String?) -> Unit)
 }
 
 /** Swift calls [register] from `iOSApp.init()` before the first screen is shown. */
@@ -216,3 +233,42 @@ actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
         native.scheduleReminders(json) { summary -> if (continuation.isActive) continuation.resume(summary) }
     }
 }
+
+actual fun syncBaseUrl(): String = PRODUCTION_SYNC_URL
+
+actual fun createSyncTransport(): SyncTransport = SyncTransport { url, bearerToken, jsonBody ->
+    val native = IosServices.native ?: return@SyncTransport TransportReply(0, "Swift bridge not registered")
+    suspendCancellableCoroutine { continuation ->
+        native.httpPost(url, bearerToken, jsonBody) { status, body ->
+            if (continuation.isActive) continuation.resume(TransportReply(status.toIntOrNull() ?: 0, body))
+        }
+    }
+}
+
+actual suspend fun currentIdToken(): String? {
+    val native = IosServices.native ?: return null
+    return suspendCancellableCoroutine { continuation ->
+        native.idToken { token -> if (continuation.isActive) continuation.resume(token) }
+    }
+}
+
+private fun parseAccount(json: String?): Account? = runCatching {
+    val item = Json.parseToJsonElement(json ?: return null).jsonObject
+    Account(
+        uid = item.getValue("uid").jsonPrimitive.content,
+        isGuest = item["isGuest"]?.jsonPrimitive?.contentOrNull != "false",
+        label = item["label"]?.jsonPrimitive?.contentOrNull
+    )
+}.getOrNull()
+
+actual suspend fun currentAccount(): Account? = parseAccount(IosServices.native?.account())
+
+private suspend fun accountCall(call: IosNativeServices.(onDone: (String?, String?) -> Unit) -> Unit): SignInResult {
+    val native = IosServices.native ?: return SignInResult(null, "Swift bridge not registered")
+    return suspendCancellableCoroutine { continuation ->
+        native.call { account, error -> if (continuation.isActive) continuation.resume(SignInResult(parseAccount(account), error)) }
+    }
+}
+
+actual suspend fun signInWithGoogle(): SignInResult = accountCall { signInWithGoogle(it) }
+actual suspend fun signOutToGuest(): SignInResult = accountCall { signOut(it) }

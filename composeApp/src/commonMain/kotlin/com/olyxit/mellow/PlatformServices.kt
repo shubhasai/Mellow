@@ -9,6 +9,7 @@ import com.olyxit.mellow.shared.ai.Platform
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.SnapshotStorage
+import com.olyxit.mellow.shared.sync.SyncTransport
 
 /** Which on-device engine and token budget apply. */
 expect fun currentPlatform(): Platform
@@ -45,6 +46,36 @@ expect suspend fun readHealth(days: Int): HealthRead
 
 /** Replaces this device's pending local notifications with [reminders]; returns a one-line summary. */
 expect suspend fun scheduleReminders(reminders: List<PlannedReminder>): String
+
+/** The production sync server. Web on localhost talks to a server on port 8081 instead. */
+const val PRODUCTION_SYNC_URL = "https://api-mellow.olyxit.com"
+
+/** Where this build syncs to. */
+expect fun syncBaseUrl(): String
+
+/** HTTP POST for the shared SyncClient. */
+expect fun createSyncTransport(): SyncTransport
+
+/** A fresh Firebase ID token for the signed-in (guest) user, or null when nobody is signed in. */
+expect suspend fun currentIdToken(): String?
+
+/** Who is signed in. Guests are anonymous Firebase users; [label] is an email or name for Google accounts. */
+data class Account(val uid: String, val isGuest: Boolean, val label: String? = null)
+
+/** Exactly one of [account] and [error] is set, except that a cancelled sign-in has an error and the old account. */
+data class SignInResult(val account: Account?, val error: String? = null)
+
+/** The signed-in user, or null when Firebase is not configured or sign-in has not finished. */
+expect suspend fun currentAccount(): Account?
+
+/**
+ * Signs in with Google. A guest is upgraded in place (same user id) when the Google account is
+ * new to Mellow; otherwise the device switches to the existing account.
+ */
+expect suspend fun signInWithGoogle(): SignInResult
+
+/** Signs out and continues as a fresh guest. Local data stays on the device. */
+expect suspend fun signOutToGuest(): SignInResult
 
 /** Placeholder until a platform's native bridge is written. */
 class NotWiredBridge(private val platformName: String) : InferenceBridge {

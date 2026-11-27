@@ -1,6 +1,16 @@
 package com.olyxit.mellow
 
+import android.app.Activity
 import android.content.Context
+import androidx.credentials.CredentialManager
+import androidx.credentials.CustomCredential
+import androidx.credentials.GetCredentialRequest
+import androidx.credentials.exceptions.GetCredentialCancellationException
+import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
+import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
+import com.google.firebase.auth.FirebaseAuthUserCollisionException
+import com.google.firebase.auth.GoogleAuthProvider
+import java.lang.ref.WeakReference
 import android.content.pm.ApplicationInfo
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
@@ -21,6 +31,12 @@ import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.InMemorySnapshotStorage
 import com.olyxit.mellow.shared.store.SnapshotStorage
+import com.olyxit.mellow.shared.sync.SyncTransport
+import com.olyxit.mellow.shared.sync.TransportReply
+import java.net.HttpURLConnection
+import java.net.URL
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.io.File
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -38,6 +54,22 @@ object AndroidServices {
         private set
 
     val appContext: Context? get() = context
+
+    private var activityRef = WeakReference<Activity>(null)
+
+    /** The screen Google's account picker is shown over. */
+    val activity: Activity? get() = activityRef.get()
+
+    fun attach(activity: Activity) {
+        activityRef = WeakReference(activity)
+    }
+
+    /** The OAuth web client id that the google-services plugin generates once Google sign-in is enabled. */
+    fun webClientId(): String? {
+        val app = context ?: return null
+        val id = app.resources.getIdentifier("default_web_client_id", "string", app.packageName)
+        return if (id == 0) null else app.getString(id).takeIf { it.isNotBlank() }
+    }
 
     fun init(appContext: Context) {
         if (context != null) return
@@ -106,7 +138,7 @@ actual suspend fun describeBridgeStatus(): String {
         "configured=true",
         "onDevice=${AndroidFirebaseAiBridge.onDeviceStatus()}",
         "appCheck=${AndroidServices.appCheckProvider}",
-        "auth=${if (Firebase.auth.currentUser != null) "guest" else "none"}",
+        "auth=${Firebase.auth.currentUser?.let { if (it.isAnonymous) "guest" else "google" } ?: "none"}",
         "online=${AndroidServices.isOnline()}"
     ).joinToString(" · ")
 }
@@ -149,3 +181,81 @@ actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error
 actual fun stopVoice() {}
 actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on Android yet.")
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on Android yet."
+
+actual fun syncBaseUrl(): String = PRODUCTION_SYNC_URL
+
+actual fun createSyncTransport(): SyncTransport = SyncTransport { url, bearerToken, jsonBody ->
+    withContext(Dispatchers.IO) {
+        try {
+            val connection = URL(url).openConnection() as HttpURLConnection
+            try {
+                connection.requestMethod = "POST"
+                connection.connectTimeout = 15_000
+                connection.readTimeout = 30_000
+                connection.doOutput = true
+                connection.setRequestProperty("Content-Type", "application/json")
+                connection.setRequestProperty("Authorization", "Bearer $bearerToken")
+                connection.outputStream.use { it.write(jsonBody.toByteArray()) }
+                val status = connection.responseCode
+                val stream = if (status in 200..299) connection.inputStream else connection.errorStream
+                TransportReply(status, stream?.bufferedReader()?.use { it.readText() }.orEmpty())
+            } finally {
+                connection.disconnect()
+            }
+        } catch (e: Exception) {
+            TransportReply(0, e.message ?: e.toString())
+        }
+    }
+}
+
+actual suspend fun currentIdToken(): String? {
+    if (!AndroidServices.firebaseReady) return null
+    val user = Firebase.auth.currentUser ?: return null
+    return user.getIdToken(false).awaitResult().getOrNull()?.token
+}
+
+actual suspend fun currentAccount(): Account? {
+    if (!AndroidServices.firebaseReady) return null
+    val user = Firebase.auth.currentUser ?: return null
+    val label = user.email ?: user.providerData.firstOrNull { it.providerId == "google.com" }?.email ?: user.displayName
+    return Account(user.uid, user.isAnonymous, label)
+}
+
+actual suspend fun signInWithGoogle(): SignInResult {
+    if (!AndroidServices.firebaseReady) return SignInResult(null, "Firebase is not configured: add composeApp/google-services.json.")
+    val activity = AndroidServices.activity ?: return SignInResult(currentAccount(), "There is no screen to show the sign-in on.")
+    val clientId = AndroidServices.webClientId()
+        ?: return SignInResult(currentAccount(), "google-services.json has no web client id. Enable Google sign-in in Firebase and download it again.")
+
+    val idToken = try {
+        val request = GetCredentialRequest.Builder().addCredentialOption(GetSignInWithGoogleOption.Builder(clientId).build()).build()
+        val credential = CredentialManager.create(activity).getCredential(activity, request).credential
+        if (credential !is CustomCredential || credential.type != GoogleIdTokenCredential.TYPE_GOOGLE_ID_TOKEN_CREDENTIAL) {
+            return SignInResult(currentAccount(), "Google returned an unexpected kind of credential.")
+        }
+        GoogleIdTokenCredential.createFrom(credential.data).idToken
+    } catch (e: GetCredentialCancellationException) {
+        return SignInResult(currentAccount(), "Sign-in was cancelled.")
+    } catch (e: Exception) {
+        Log.w(TAG, "Google sign-in failed", e)
+        return SignInResult(currentAccount(), e.message ?: "Google sign-in failed.")
+    }
+
+    val credential = GoogleAuthProvider.getCredential(idToken, null)
+    val auth = Firebase.auth
+    val guest = auth.currentUser?.takeIf { it.isAnonymous }
+    // Upgrade the guest in place so its user id is kept; if this Google account already has a
+    // Mellow user, switch to that one instead.
+    var outcome = if (guest != null) guest.linkWithCredential(credential).awaitResult() else auth.signInWithCredential(credential).awaitResult()
+    if (guest != null && outcome.exceptionOrNull() is FirebaseAuthUserCollisionException) {
+        outcome = auth.signInWithCredential(credential).awaitResult()
+    }
+    return SignInResult(currentAccount(), outcome.exceptionOrNull()?.let { it.message ?: "Sign-in failed." })
+}
+
+actual suspend fun signOutToGuest(): SignInResult {
+    if (!AndroidServices.firebaseReady) return SignInResult(null, "Firebase is not configured: add composeApp/google-services.json.")
+    Firebase.auth.signOut()
+    val outcome = Firebase.auth.signInAnonymously().awaitResult()
+    return SignInResult(currentAccount(), outcome.exceptionOrNull()?.message)
+}

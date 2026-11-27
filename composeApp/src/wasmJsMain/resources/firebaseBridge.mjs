@@ -23,6 +23,8 @@ const state = {
   sdk: null,
   ai: null,
   models: new Map(),
+  auth: null,
+  authSdk: null,
   config: { ...CONFIG_DEFAULTS },
   appCheck: false,
   uid: null,
@@ -88,9 +90,13 @@ function init() {
     }
 
     try {
-      const { getAuth, signInAnonymously } = await import(cdn("auth"));
-      const credential = await signInAnonymously(getAuth(app));
-      state.uid = credential.user.uid;
+      state.authSdk = await import(cdn("auth"));
+      const { getAuth, signInAnonymously } = state.authSdk;
+      state.auth = getAuth(app);
+      // Wait for a persisted session (a Google account from an earlier visit) before falling back to a guest.
+      await state.auth.authStateReady();
+      if (!state.auth.currentUser) await signInAnonymously(state.auth);
+      state.uid = state.auth.currentUser.uid;
     } catch (e) {
       console.warn("[mellow] Anonymous sign-in unavailable", e);
     }
@@ -220,6 +226,7 @@ async function status() {
     configured,
     appCheck: state.appCheck,
     uid: state.uid,
+    guest: state.auth?.currentUser?.isAnonymous ?? null,
     onDevice: await onDeviceAvailability(),
     online: self.navigator ? self.navigator.onLine !== false : true,
     config: state.config,
@@ -227,4 +234,89 @@ async function status() {
   });
 }
 
-window.mellowBridge = { generate, status };
+// A fresh Firebase ID token for the signed-in guest, or null. The SDK refreshes it when needed.
+async function idToken() {
+  try {
+    await init();
+    return state.auth?.currentUser ? await state.auth.currentUser.getIdToken() : null;
+  } catch (e) {
+    return null;
+  }
+}
+
+// JSON POST for the sync client. Never throws: status 0 means the server was not reached.
+async function httpPost(url, bearer, body) {
+  try {
+    const response = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${bearer}` },
+      body,
+    });
+    return JSON.stringify({ status: response.status, body: await response.text() });
+  } catch (e) {
+    return JSON.stringify({ status: 0, body: String(e?.message ?? e) });
+  }
+}
+
+function describeAccount() {
+  const user = state.auth?.currentUser;
+  if (!user) return null;
+  state.uid = user.uid;
+  const google = user.providerData.find((p) => p.providerId === "google.com");
+  return { uid: user.uid, isGuest: user.isAnonymous, label: user.email ?? google?.email ?? user.displayName ?? null };
+}
+
+async function account() {
+  try {
+    await init();
+  } catch (e) {
+    return JSON.stringify({ account: null, error: String(e?.message ?? e) });
+  }
+  return JSON.stringify({ account: describeAccount(), error: null });
+}
+
+// Opens Google's popup. A guest is linked first so the user id (and everything already synced
+// under it) is kept; if that Google account already has a Mellow user, sign in to that one.
+async function signInWithGoogle() {
+  try {
+    await init();
+    if (!state.auth) throw new Error("Firebase Auth is not available.");
+    const { GoogleAuthProvider, signInWithPopup, linkWithPopup, signInWithCredential } = state.authSdk;
+    const provider = new GoogleAuthProvider();
+    provider.setCustomParameters({ prompt: "select_account" });
+    const user = state.auth.currentUser;
+    if (user?.isAnonymous) {
+      try {
+        await linkWithPopup(user, provider);
+      } catch (e) {
+        const credential = e?.code === "auth/credential-already-in-use" ? GoogleAuthProvider.credentialFromError(e) : null;
+        if (!credential) throw e;
+        await signInWithCredential(state.auth, credential);
+      }
+    } else {
+      await signInWithPopup(state.auth, provider);
+    }
+    return JSON.stringify({ account: describeAccount(), error: null });
+  } catch (e) {
+    const code = e?.code ?? "";
+    const message =
+      code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request" ? "Sign-in was cancelled."
+      : code === "auth/popup-blocked" ? "The browser blocked the sign-in popup. Allow popups for this site and try again."
+      : code === "auth/operation-not-allowed" ? "Google sign-in is not enabled for this Firebase project."
+      : String(e?.message ?? e);
+    return JSON.stringify({ account: describeAccount(), error: message });
+  }
+}
+
+async function signOut() {
+  try {
+    await init();
+    await state.authSdk.signOut(state.auth);
+    await state.authSdk.signInAnonymously(state.auth);
+    return JSON.stringify({ account: describeAccount(), error: null });
+  } catch (e) {
+    return JSON.stringify({ account: describeAccount(), error: String(e?.message ?? e) });
+  }
+}
+
+window.mellowBridge = { generate, status, idToken, httpPost, account, signInWithGoogle, signOut };

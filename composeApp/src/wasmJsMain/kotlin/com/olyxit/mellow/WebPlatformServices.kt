@@ -12,6 +12,8 @@ import com.olyxit.mellow.shared.ai.Platform
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.SnapshotStorage
+import com.olyxit.mellow.shared.sync.SyncTransport
+import com.olyxit.mellow.shared.sync.TransportReply
 import kotlin.js.ExperimentalWasmJsInterop
 import kotlin.js.Promise
 import kotlinx.coroutines.await
@@ -30,6 +32,12 @@ import kotlinx.serialization.json.put
 private fun jsBridgeLoaded(): Boolean = js("typeof window.mellowBridge !== 'undefined'")
 private fun jsGenerate(request: String): Promise<JsString> = js("window.mellowBridge.generate(request)")
 private fun jsStatus(): Promise<JsString> = js("window.mellowBridge.status()")
+private fun jsIdToken(): Promise<JsString?> = js("window.mellowBridge.idToken()")
+private fun jsHttpPost(url: String, bearer: String, body: String): Promise<JsString> = js("window.mellowBridge.httpPost(url, bearer, body)")
+private fun jsAccount(): Promise<JsString> = js("window.mellowBridge.account()")
+private fun jsSignInWithGoogle(): Promise<JsString> = js("window.mellowBridge.signInWithGoogle()")
+private fun jsSignOut(): Promise<JsString> = js("window.mellowBridge.signOut()")
+private fun jsIsLocalhost(): Boolean = js("['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)")
 private fun jsOnline(): Boolean = js("window.navigator.onLine !== false")
 private fun jsStorageGet(key: String): String? = js("window.localStorage.getItem(key)")
 private fun jsStorageSet(key: String, value: String): Unit = js("window.localStorage.setItem(key, value)")
@@ -88,7 +96,7 @@ actual suspend fun describeBridgeStatus(): String = try {
         "configured=${text("configured")}",
         "onDevice=${text("onDevice")}",
         "appCheck=${text("appCheck")}",
-        "auth=${if (text("uid") != null) "guest" else "none"}",
+        "auth=${if (text("uid") == null) "none" else if (text("guest") == "false") "google" else "guest"}",
         "fast=${config?.get("fast_model")?.jsonPrimitive?.contentOrNull}",
         "deep=${config?.get("deep_model")?.jsonPrimitive?.contentOrNull}"
     ).joinToString(" · ") + (text("error")?.let { " · error=$it" } ?: "")
@@ -123,3 +131,40 @@ actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error
 actual fun stopVoice() {}
 actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on the web yet.")
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on the web yet."
+
+actual fun syncBaseUrl(): String = if (jsIsLocalhost()) "http://localhost:8081" else PRODUCTION_SYNC_URL
+
+actual fun createSyncTransport(): SyncTransport = SyncTransport { url, bearerToken, jsonBody ->
+    awaitBridge()
+    val reply = Json.parseToJsonElement(jsHttpPost(url, bearerToken, jsonBody).await<JsString>().toString()).jsonObject
+    TransportReply(
+        status = reply["status"]?.jsonPrimitive?.intOrNull ?: 0,
+        body = reply["body"]?.jsonPrimitive?.contentOrNull.orEmpty()
+    )
+}
+
+actual suspend fun currentIdToken(): String? = try {
+    awaitBridge()
+    jsIdToken().await<JsString?>()?.toString()
+} catch (e: Throwable) {
+    null
+}
+
+private suspend fun accountCall(call: () -> Promise<JsString>): SignInResult = try {
+    awaitBridge()
+    val reply = Json.parseToJsonElement(call().await<JsString>().toString()).jsonObject
+    val account = (reply["account"] as? kotlinx.serialization.json.JsonObject)?.let {
+        Account(
+            uid = it.getValue("uid").jsonPrimitive.content,
+            isGuest = it.getValue("isGuest").jsonPrimitive.boolean,
+            label = it["label"]?.jsonPrimitive?.contentOrNull
+        )
+    }
+    SignInResult(account, reply["error"]?.jsonPrimitive?.contentOrNull)
+} catch (e: Throwable) {
+    SignInResult(null, e.message ?: "The Firebase bridge is unavailable.")
+}
+
+actual suspend fun currentAccount(): Account? = accountCall(::jsAccount).account
+actual suspend fun signInWithGoogle(): SignInResult = accountCall(::jsSignInWithGoogle)
+actual suspend fun signOutToGuest(): SignInResult = accountCall(::jsSignOut)

@@ -6,6 +6,10 @@ import FirebaseCore
 import FirebaseRemoteConfig
 import Foundation
 import Network
+import UIKit
+#if canImport(GoogleSignIn)
+  import GoogleSignIn
+#endif
 
 /// The Swift half of the iOS platform services. Firebase's Apple SDKs are Swift-only, so the
 /// shared Kotlin code reaches them through the `IosNativeServices` protocol exported by ComposeApp.
@@ -132,7 +136,7 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
       "configured=true",
       "onDevice=\(onDevice)",
       "appCheck=\(appCheckProvider)",
-      "auth=\(Auth.auth().currentUser != nil ? "guest" : "none")",
+      "auth=\(Auth.auth().currentUser.map { $0.isAnonymous ? "guest" : "google" } ?? "none")",
       "online=\(isOnline())",
     ].joined(separator: " · ")
   }
@@ -182,6 +186,125 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
 
   func scheduleReminders(json: String, onDone: @escaping (String) -> Void) {
     reminders.schedule(json: json, onDone: onDone)
+  }
+
+  // MARK: Sync
+
+  func idToken(onDone: @escaping (String?) -> Void) {
+    guard firebaseReady, let user = Auth.auth().currentUser else {
+      onDone(nil)
+      return
+    }
+    user.getIDToken { token, _ in onDone(token) }
+  }
+
+  func httpPost(url: String, bearerToken: String, body: String, onDone: @escaping (String, String) -> Void) {
+    guard let target = URL(string: url) else {
+      onDone("0", "Invalid URL")
+      return
+    }
+    var request = URLRequest(url: target, timeoutInterval: 30)
+    request.httpMethod = "POST"
+    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+    request.setValue("Bearer \(bearerToken)", forHTTPHeaderField: "Authorization")
+    request.httpBody = body.data(using: .utf8)
+    URLSession.shared.dataTask(with: request) { data, response, error in
+      guard let http = response as? HTTPURLResponse else {
+        onDone("0", error?.localizedDescription ?? "No response")
+        return
+      }
+      onDone(String(http.statusCode), data.flatMap { String(data: $0, encoding: .utf8) } ?? "")
+    }.resume()
+  }
+
+  // MARK: Account
+
+  func account() -> String? {
+    guard firebaseReady, let user = Auth.auth().currentUser else { return nil }
+    var fields: [String: Any] = ["uid": user.uid, "isGuest": user.isAnonymous]
+    if let label = user.email ?? user.providerData.first(where: { $0.providerID == "google.com" })?.email ?? user.displayName {
+      fields["label"] = label
+    }
+    let data = try? JSONSerialization.data(withJSONObject: fields)
+    return data.flatMap { String(data: $0, encoding: .utf8) }
+  }
+
+  func signInWithGoogle(onDone: @escaping (String?, String?) -> Void) {
+    guard firebaseReady else {
+      onDone(nil, "Firebase is not configured: add GoogleService-Info.plist.")
+      return
+    }
+    #if canImport(GoogleSignIn)
+      DispatchQueue.main.async {
+        guard let clientID = FirebaseApp.app()?.options.clientID else {
+          onDone(self.account(), "GoogleService-Info.plist has no CLIENT_ID. Enable Google sign-in in Firebase and download it again.")
+          return
+        }
+        // GoogleSignIn raises an exception when the callback URL scheme is missing; check first.
+        let scheme = clientID.split(separator: ".").reversed().joined(separator: ".")
+        let urlTypes = Bundle.main.object(forInfoDictionaryKey: "CFBundleURLTypes") as? [[String: Any]] ?? []
+        let schemes = urlTypes.flatMap { $0["CFBundleURLSchemes"] as? [String] ?? [] }
+        guard schemes.contains(where: { $0.caseInsensitiveCompare(scheme) == .orderedSame }) else {
+          onDone(self.account(), "Set GOOGLE_REVERSED_CLIENT_ID in iosApp/Local.xcconfig to the REVERSED_CLIENT_ID from GoogleService-Info.plist, then rebuild.")
+          return
+        }
+        let scene = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first { $0.activationState == .foregroundActive }
+          ?? UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first
+        guard var presenter = scene?.windows.first(where: \.isKeyWindow)?.rootViewController ?? scene?.windows.first?.rootViewController else {
+          onDone(self.account(), "There is no screen to show the sign-in on.")
+          return
+        }
+        while let presented = presenter.presentedViewController { presenter = presented }
+
+        GIDSignIn.sharedInstance.configuration = GIDConfiguration(clientID: clientID)
+        GIDSignIn.sharedInstance.signIn(withPresenting: presenter) { result, error in
+          if let error {
+            let cancelled = (error as NSError).code == GIDSignInError.canceled.rawValue
+            onDone(self.account(), cancelled ? "Sign-in was cancelled." : error.localizedDescription)
+            return
+          }
+          guard let user = result?.user, let idToken = user.idToken?.tokenString else {
+            onDone(self.account(), "Google did not return an ID token.")
+            return
+          }
+          let credential = GoogleAuthProvider.credential(withIDToken: idToken, accessToken: user.accessToken.tokenString)
+          let finish: (Error?) -> Void = { error in onDone(self.account(), error?.localizedDescription) }
+          // Upgrade the guest in place so its user id is kept; if this Google account already
+          // has a Mellow user, switch to that one instead.
+          if let current = Auth.auth().currentUser, current.isAnonymous {
+            current.link(with: credential) { _, error in
+              if let error = error as NSError?, error.code == AuthErrorCode.credentialAlreadyInUse.rawValue {
+                let existing = error.userInfo[AuthErrorUserInfoUpdatedCredentialKey] as? AuthCredential ?? credential
+                Auth.auth().signIn(with: existing) { _, error in finish(error) }
+              } else {
+                finish(error)
+              }
+            }
+          } else {
+            Auth.auth().signIn(with: credential) { _, error in finish(error) }
+          }
+        }
+      }
+    #else
+      onDone(account(), "This build does not include the GoogleSignIn package.")
+    #endif
+  }
+
+  func signOut(onDone: @escaping (String?, String?) -> Void) {
+    guard firebaseReady else {
+      onDone(nil, "Firebase is not configured: add GoogleService-Info.plist.")
+      return
+    }
+    do {
+      #if canImport(GoogleSignIn)
+        GIDSignIn.sharedInstance.signOut()
+      #endif
+      try Auth.auth().signOut()
+    } catch {
+      onDone(account(), error.localizedDescription)
+      return
+    }
+    Auth.auth().signInAnonymously { _, error in onDone(self.account(), error?.localizedDescription) }
   }
 
   // MARK: Helpers
