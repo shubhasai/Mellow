@@ -1,14 +1,15 @@
 # Sync server image, built from source. The build context is the repository root:
 #   docker build -f server/Dockerfile -t mellow-sync .
-FROM eclipse-temurin:21-jdk AS build
+# The Gradle image already contains Gradle, so the build does not depend on downloading the
+# wrapper distribution (that download timed out on the first deploy). Keep the version in step
+# with gradle/wrapper/gradle-wrapper.properties.
+FROM gradle:8.11.1-jdk21 AS build
 WORKDIR /src
-# Wrapper and build scripts first, so the Gradle download is cached between builds.
-COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties ./
+COPY settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle ./gradle
-RUN ./gradlew --no-daemon --version
 COPY shared ./shared
 COPY server ./server
-RUN ./gradlew --no-daemon -Pmellow.serverOnly=true :server:buildFatJar
+RUN gradle --no-daemon -Pmellow.serverOnly=true :server:buildFatJar
 
 FROM eclipse-temurin:17-jre
 WORKDIR /app
