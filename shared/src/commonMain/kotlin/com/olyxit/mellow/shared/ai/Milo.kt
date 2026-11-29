@@ -2,6 +2,9 @@ package com.olyxit.mellow.shared.ai
 
 import com.olyxit.mellow.shared.model.ChatScope
 import com.olyxit.mellow.shared.model.CloudConsent
+import com.olyxit.mellow.shared.model.LogIds
+import com.olyxit.mellow.shared.store.ChatOutcome
+import com.olyxit.mellow.shared.store.ChatRecord
 import com.olyxit.mellow.shared.store.LocalStore
 import com.olyxit.mellow.shared.store.UndoBatch
 import kotlin.time.Clock
@@ -51,7 +54,9 @@ data class MiloTurn(
     /** Exactly what the model returned, for the debug screen. */
     val rawModelText: String? = null,
     /** Actions the parser had to skip because they were malformed. */
-    val droppedActions: Int = 0
+    val droppedActions: Int = 0,
+    /** The id of this exchange in the local history, when it was recorded. */
+    val historyId: String? = null
 )
 
 /**
@@ -69,6 +74,9 @@ class Milo(
     var consent: CloudConsent = CloudConsent.ASK
     var online: Boolean = true
 
+    /** The user's override of which model answers; AUTO leaves it to [HybridRouter]. */
+    var modelChoice: ModelChoice = ModelChoice.AUTO
+
     private val executor = ActionExecutor(store)
     private val histories = HashMap<String, ArrayDeque<ChatTurn>>()
 
@@ -78,30 +86,47 @@ class Milo(
         message: String,
         scope: ChatScope = ChatScope.GLOBAL,
         targetId: String? = null,
-        deep: Boolean = false
+        deep: Boolean = false,
+        /**
+         * The still-open [MiloTurn.pending] of an earlier turn. When given, this message changes
+         * that draft plan instead of starting over, and the returned pending list is the whole
+         * revised plan (pass that to [confirm], not the old one).
+         */
+        revising: List<PlannedAction> = emptyList()
     ): MiloTurn {
-        val decision = HybridRouter.decide(deep, consent, online, platform, config)
+        val decision = HybridRouter.decide(deep, consent, online, platform, config, modelChoice)
         val mode = decision.mode
         if (decision.blocked != null || mode == null) {
             val block = decision.blocked ?: RouteBlock.NEEDS_CONNECTION
-            return MiloTurn(reply = HybridRouter.blockedMessage(block), blocked = block)
+            return MiloTurn(reply = HybridRouter.blockedMessage(block, deep), blocked = block)
         }
 
         val at = now()
         val today = today(at)
+        // The draft as it stands: later writes to the same target win, removed parts are gone.
+        val draftTargets = LinkedHashMap<String, com.olyxit.mellow.shared.model.Target>()
+            .apply { revising.forEach { action -> action.targetWrites.forEach { put(it.id, it) } } }
+            .values.filter { !it.isDeleted }
         val historyKey = if (scope == ChatScope.TARGET_SCOPED) "target:$targetId" else "global"
-        val history = histories.getOrPut(historyKey) { ArrayDeque() }
+        // After a restart the last exchanges come back from the history kept on this device.
+        val history = histories.getOrPut(historyKey) {
+            ArrayDeque(store.chatHistory(historyKey).takeLast(2).map { ChatTurn(it.message, it.reply) })
+        }
         val prompt = PromptBuilder.build(
             store.evaluator(),
-            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep)
+            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep, draftTargets)
         )
 
         // Constrain references to the aliases this prompt actually lists.
         val schema = AiSchema.forAliases(prompt.targetAliases.keys)
 
+        // Changing a draft is a small edit to a plan that already exists: the fast model does it
+        // in seconds, where the deep planner can take over a minute.
+        val cloudModel = if (revising.isNotEmpty()) config.fastModel else decision.cloudModel
+
         val result = try {
             try {
-                bridge.generate(InferenceRequest(mode, decision.cloudModel, prompt.text, schema))
+                bridge.generate(InferenceRequest(mode, cloudModel, prompt.text, schema))
             } catch (e: InferenceException) {
                 // The deep model has a small daily quota; fall back to the fast one once.
                 if (deep && e.kind == InferenceException.Kind.RATE_LIMITED) {
@@ -123,7 +148,13 @@ class Milo(
 
         val parsed = AiResponseParser.parse(result.text)
         val ctx = ExecContext(today, at, prompt.targetAliases, prompt.logAliases, targetId.takeIf { scope == ChatScope.TARGET_SCOPED }, timeZone)
-        val plan = executor.plan(parsed.response.actions, ctx)
+        val planned = executor.plan(parsed.response.actions, ctx, draftTargets)
+        // A change to a draft comes back as the whole revised draft, ready to confirm in one go.
+        val plan = if (revising.isNotEmpty() && planned.pending.isNotEmpty()) {
+            planned.copy(pending = executor.mergeDraft(revising, planned.pending))
+        } else {
+            planned
+        }
         val batch = executor.apply(plan.auto, at)
 
         // Never let the model claim a change that the executor refused.
@@ -135,18 +166,38 @@ class Milo(
         history.addLast(ChatTurn(message, reply))
         while (history.size > 2) history.removeFirst()
 
+        val badge = HybridRouter.badge(result.source, platform, deep, prompt.trimmed, choseCloud = modelChoice == ModelChoice.CLOUD)
+        val record = ChatRecord(
+            id = LogIds.random(),
+            thread = historyKey,
+            at = at,
+            message = message,
+            reply = reply,
+            changes = plan.auto.map { it.summary },
+            undoBatchId = batch?.id,
+            proposed = plan.pending.map { it.summary },
+            outcome = if (plan.pending.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE,
+            model = badge.label.dropWhile { !it.isLetter() },
+            deep = deep
+        )
+        store.recordChat(record)
+
         return MiloTurn(
             reply = reply,
-            badge = HybridRouter.badge(result.source, platform, deep, prompt.trimmed),
+            badge = badge,
             applied = plan.auto,
             undoBatchId = batch?.id,
             pending = plan.pending,
             rejected = plan.rejected,
             estimatedPromptTokens = prompt.estimatedTokens,
             rawModelText = result.text,
-            droppedActions = parsed.droppedActions
+            droppedActions = parsed.droppedActions,
+            historyId = record.id
         )
     }
+
+    /** Forgets the conversation context kept in memory; call after the stored history is cleared. */
+    fun forgetConversations() = histories.clear()
 
     /** Applies previewed or confirmed actions from an earlier [MiloTurn.pending]. */
     fun confirm(pending: List<PlannedAction>): UndoBatch? = executor.apply(pending, now())

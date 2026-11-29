@@ -20,7 +20,12 @@ data class PromptRequest(
     val targetId: String? = null,
     val history: List<ChatTurn> = emptyList(),
     /** Plan Builder / Deep Coach: asks for a whole tree of new targets. */
-    val deep: Boolean = false
+    val deep: Boolean = false,
+    /**
+     * A plan Milo proposed earlier that the user has not added yet. When set, the turn is a
+     * change to that draft: the model sees the whole tree and returns only what changes.
+     */
+    val draft: List<Target> = emptyList()
 )
 
 data class BuiltPrompt(
@@ -71,6 +76,7 @@ object PromptBuilder {
         - A question such as "what is due today?" or "how am I doing?" changes nothing: use "mentions":[] and "actions":[] and answer in "reply" using the titles and progress from the list.
         - Use UPDATE_MARKDOWN only when the user asks to write or change a note.
         - A new target stands on its own: leave parentRef out unless the user names the listed target it belongs under. durationDays is in days, so 8 weeks is 56.
+        - A part, step, subtask or sub-target of something is a CREATE_TARGET whose draft has parentRef set to the alias of the listed target it goes under. Any listed target can be a parent, including one that is itself a part of another. When a target is in focus and the user says "add a part" or "add a subtask" without naming a parent, parentRef is the alias of the target in focus.
         - trackingMode: CHECKLIST, REACH_TARGET, REACH_DOWN_TO, STAY_UNDER. recurrenceType: ONCE, DAILY, WEEKLY, MONTHLY, N_DAYS, INHERIT. daysOfWeek: MONDAY..SUNDAY.
         - Example: with "groceries | Groceries | ..." and "ibuprofen | Ibuprofen | CHECKLIST | slots 09:00,21:00 | ..." listed, "spent 20 at the supermarket and took my 9am ibuprofen" gives {"mentions":["spent 20 at the supermarket","took 9am ibuprofen"],"actions":[{"type":"ADD_LOG","ref":"groceries","value":20},{"type":"ADD_LOG","ref":"ibuprofen","slot":"09:00"}],"reply":"Logged both."}
         - Example: with "bench_press | Bench Press | ..." listed, "did 8 reps of bench at 60 kg" gives {"mentions":["8 reps of bench at 60 kg"],"actions":[{"type":"ADD_LOG","ref":"bench_press","value":1,"metrics":[{"key":"weight_kg","value":60},{"key":"reps","value":8}]}],"reply":"Logged that set."}
@@ -79,6 +85,15 @@ object PromptBuilder {
     private val DEEP_INSTRUCTIONS = """
         You are building a complete plan. Return it as CREATE_TARGET actions forming a tree: the root first, parents before children, every draft with its own ref (n1, n2, ...) and children pointing at their parent with parentRef.
         Use overallTargetValue for totals, targetValue for the per-day or per-week pace, startDayOffset and durationDays to place each phase, and the same unit throughout a counted subtree. Keep titles short. Use one mention for the whole plan and put its summary in "reply".
+    """.trimIndent()
+
+    private val REVISE_INSTRUCTIONS = """
+        A draft plan is waiting for the user's approval. It is listed below under "Draft plan" and is not saved yet. The user now wants to change it.
+        Return ONLY the changes, never the whole plan again:
+        - something new: CREATE_TARGET, with parentRef set to the alias of the draft part it goes under (the plan's own alias for a new top-level part)
+        - a part that changes: UPDATE_TARGET with its alias and only the fields that change
+        - a part the user wants gone: DELETE_TARGET with its alias
+        Everything in the draft that the user did not mention stays exactly as it is, including every sub-part. Never recreate, rename or delete a part the user did not ask about.
     """.trimIndent()
 
     private data class Shape(val historyTurns: Int, val detailsLimit: Int, val logLimit: Int, val maxLines: Int)
@@ -122,7 +137,11 @@ object PromptBuilder {
 
         val sb = StringBuilder()
         sb.append(INSTRUCTIONS).append('\n')
-        if (request.deep) sb.append(DEEP_INSTRUCTIONS).append('\n')
+        if (request.draft.isNotEmpty()) {
+            sb.append(REVISE_INSTRUCTIONS).append('\n')
+        } else if (request.deep) {
+            sb.append(DEEP_INSTRUCTIONS).append('\n')
+        }
         sb.append("\nToday: ").append(request.today).append(" (").append(request.today.dayOfWeek.name).append(")\n")
 
         val scoped = if (request.scope == ChatScope.TARGET_SCOPED) request.targetId?.let(evaluator::target) else null
@@ -158,10 +177,28 @@ object PromptBuilder {
                     val result = evaluator.evaluate(target.id, request.today)
                     result.isDueOnDate || result.isOverdue
                 }
+            }.let { base ->
+                // Also list any target the message names, wherever it sits in a plan, so the user
+                // can act on a part that is not due today (for example to add a subtask to it).
+                val named = evaluator.targets.filter { it.status != TargetStatus.ARCHIVED && it !in base && namedIn(request.userMessage, it.title) }
+                base + named
             }.take(shape.maxLines)
             sb.append(if (request.deep) "Existing top-level targets (avoid duplicating them):\n" else "Targets due today (alias | title | progress | status):\n")
             if (listed.isEmpty()) sb.append("(none)\n")
             listed.forEach { sb.append(line(evaluator, it, alias(it), request.today)).append('\n') }
+        }
+
+        if (request.draft.isNotEmpty()) {
+            // The whole draft tree, parents before children, so nothing has to be guessed or rebuilt.
+            sb.append("\nDraft plan, not saved yet (alias | title | goal | schedule):\n")
+            val byParent = request.draft.groupBy { it.parentId }
+            val draftIds = request.draft.map { it.id }.toSet()
+            fun walk(t: Target, depth: Int) {
+                if (depth > 12) return
+                sb.append("  ".repeat(depth)).append(draftLine(t, alias(t), request.draft.firstOrNull { it.id == t.parentId }?.title)).append('\n')
+                byParent[t.id].orEmpty().sortedBy { it.sortOrder }.forEach { walk(it, depth + 1) }
+            }
+            request.draft.filter { it.parentId == null || it.parentId !in draftIds }.sortedBy { it.sortOrder }.forEach { walk(it, 0) }
         }
 
         val history = request.history.takeLast(shape.historyTurns)
@@ -204,6 +241,30 @@ object PromptBuilder {
             else -> result.status.name
         }
         return parts.joinToString(" | ")
+    }
+
+    /** True when [message] contains the title, or most of its longer words. */
+    private fun namedIn(message: String, title: String): Boolean {
+        val text = message.lowercase()
+        val name = title.lowercase().trim()
+        if (name.length >= 3 && name in text) return true
+        val words = name.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 4 }
+        return words.size >= 2 && words.count { it in text } >= words.size - (if (words.size >= 4) 1 else 0)
+    }
+
+    /** One line for a target that only exists in a draft, so there is no progress to show. */
+    private fun draftLine(target: Target, alias: String, parentTitle: String?): String {
+        val goal = when {
+            target.targetValue != null -> "${target.trackingMode.name} ${number(target.targetValue)}${if (target.unit.isBlank()) "" else " ${target.unit}"}"
+            else -> target.trackingMode.name
+        }
+        val rule = target.recurrence
+        val schedule = buildString {
+            append(rule.type.name)
+            if (rule.daysOfWeek.isNotEmpty()) append(" ").append(rule.daysOfWeek.joinToString(",") { it.name.take(3) })
+            if (rule.daysOfMonth.isNotEmpty()) append(" days ").append(rule.daysOfMonth.sorted().joinToString(","))
+        }
+        return listOf(alias, target.title + if (parentTitle != null) " (in $parentTitle)" else "", goal, schedule).joinToString(" | ")
     }
 
     private fun progress(target: Target, result: EvaluationResult): String {

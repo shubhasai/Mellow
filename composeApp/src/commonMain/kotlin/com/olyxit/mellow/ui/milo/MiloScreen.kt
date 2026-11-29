@@ -1,5 +1,7 @@
 package com.olyxit.mellow.ui.milo
 
+import com.olyxit.mellow.shared.store.ChatOutcome
+import com.olyxit.mellow.shared.ai.AiActionType
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -57,6 +59,9 @@ import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SheetHeader
 import com.olyxit.mellow.ui.components.SmallPillButton
 import com.olyxit.mellow.ui.components.TextLink
+import com.olyxit.mellow.ui.components.TwoPane
+import com.olyxit.mellow.ui.components.LocalWideLayout
+import androidx.compose.ui.unit.Dp
 import com.olyxit.mellow.ui.components.glass
 import com.olyxit.mellow.ui.components.quietClickable
 import com.olyxit.mellow.ui.components.sceneFor
@@ -112,7 +117,14 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
         // suspension, so "Allow once" can put the old consent back as soon as launch returns.
         app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
             try {
-                entry.turn = app.askMilo(entry.message, targetId, entry.deep)
+                val draft = entry.revises
+                val turn = app.askMilo(entry.message, targetId, entry.deep, revising = draft?.turn?.pending.orEmpty())
+                // The reply carries the whole revised plan, so the older card is replaced by it.
+                if (draft != null && turn.pending.isNotEmpty()) {
+                    draft.pending = Resolution.DISMISSED
+                    app.setChatOutcome(draft.turn?.historyId, ChatOutcome.DISMISSED)
+                }
+                entry.turn = turn
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Throwable) {
@@ -132,7 +144,12 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
         input = TextFieldValue("")
         focusManager.clearFocus()
         keyboard?.hide()
-        val entry = MiloEntry(text, useDeep)
+        // A plan Milo proposed that is still waiting: this message changes it, it does not start over.
+        val openDraft = session.entries.lastOrNull { e ->
+            e.pending == Resolution.OPEN && e.turn?.pending.orEmpty().any { it.action.type == AiActionType.CREATE_TARGET }
+        }
+        val entry = MiloEntry(text, useDeep || openDraft?.deep == true)
+        entry.revises = openDraft
         session.entries += entry
         run(entry)
     }
@@ -177,18 +194,30 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
     }
 
     val actions = EntryActions(
-        onUndo = { e -> e.turn?.undoBatchId?.let { app.undo(it) }; e.undone = true },
+        onUndo = { e ->
+            e.turn?.undoBatchId?.let { app.undo(it) }
+            e.undone = true
+            app.setChatOutcome(e.turn?.historyId, ChatOutcome.UNDONE)
+        },
         onConfirm = { e ->
             val batch = e.turn?.pending?.let { app.confirm(it) }
             e.confirmedBatchId = batch?.id
             e.pending = Resolution.ADDED
+            app.setChatOutcome(e.turn?.historyId, ChatOutcome.ADDED)
         },
-        onDismissPending = { e -> e.pending = Resolution.DISMISSED },
+        onDismissPending = { e ->
+            e.pending = Resolution.DISMISSED
+            app.setChatOutcome(e.turn?.historyId, ChatOutcome.DISMISSED)
+        },
         onChangePlan = { planMode = true; prefillInput("Change the plan: ") },
         onAllowOnce = { e -> run(e, allowOnce = true) },
         onAlwaysAllow = { e -> app.consent = CloudConsent.ALWAYS; run(e) },
         onDeclineCloud = { e -> e.consentDeclined = true },
-        onUndoConfirmed = { e -> e.confirmedBatchId?.let { app.undo(it) }; e.confirmedUndone = true },
+        onUndoConfirmed = { e ->
+            e.confirmedBatchId?.let { app.undo(it) }
+            e.confirmedUndone = true
+            app.setChatOutcome(e.turn?.historyId, ChatOutcome.UNDONE)
+        },
         onOpenTarget = { id -> nav.push(Route.Target(id)) },
         onOpenMiloSettings = { nav.push(Route.MiloSettings) },
         onSaveToNotes = if (target == null) null else { e ->
@@ -233,14 +262,19 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
             )
         }
     ) {
+        var pickingModel by remember { mutableStateOf(false) }
         MiloHeader(
+            modelLabel = app.modelChoice.label(),
+            onModel = { pickingModel = !pickingModel },
             subtitle = target?.let { "About ${it.title}" } ?: if (planMode) "Building a plan" else "Here when you need me",
             onStartOver = if (session.entries.isNotEmpty() && !busy) {
                 { session.entries.clear(); planMode = false }
             } else null
         )
+        if (pickingModel) MiloModelPicker(app)
         Column(
-            Modifier.weight(1f).fillMaxWidth().verticalScroll(scroll),
+            // On the wide panel the chat area is as tall as the chat, so the panel fits it.
+            Modifier.weight(1f, fill = !LocalWideLayout.current).fillMaxWidth().verticalScroll(scroll),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             when {
@@ -249,11 +283,12 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
                     title = target.title,
                     onSend = { send(it) },
                     onNote = { prefillInput("Add a note: ") }
-                )
+                ).also { EarlierChats(app, targetId) }
                 typed.isNotEmpty() && !planMode -> SearchResults(app, typed, onAsk = { send(typed) })
                 else -> OpeningContent(
                     app = app,
                     planMode = planMode,
+                    typed = typed,
                     onBuildPlan = {
                         if (typed.isNotEmpty()) send(typed, forceDeep = true) else {
                             planMode = true
@@ -262,6 +297,8 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
                     }
                 )
             }
+            // Past conversations, kept on this device, under the opening view.
+            if (session.entries.isEmpty() && target == null && (typed.isEmpty() || planMode)) EarlierChats(app, null)
             Box(Modifier.height(8.dp))
         }
     }
@@ -273,7 +310,7 @@ private fun Note(text: String) {
 }
 
 @Composable
-private fun MiloHeader(subtitle: String, onStartOver: (() -> Unit)?) {
+private fun MiloHeader(subtitle: String, onStartOver: (() -> Unit)?, modelLabel: String, onModel: () -> Unit) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         Box(Modifier.size(36.dp).clip(CircleShape).glass(CircleShape, MellowColors.GlassStrong), contentAlignment = Alignment.Center) {
             MiloFace(size = 28.dp)
@@ -283,42 +320,60 @@ private fun MiloHeader(subtitle: String, onStartOver: (() -> Unit)?) {
             Text(subtitle, style = MellowTheme.type.label.copy(color = MellowColors.Muted))
         }
         if (onStartOver != null) TextLink("Start over", onStartOver)
+        // Which model answers: Auto unless the user picks one.
+        SmallPillButton(modelLabel, onModel, icon = MellowIcons.Sparkle, filled = false)
     }
 }
 
 /** Mock Milo 2: quick logs for today, then the two ways to make a plan. */
 @Composable
-private fun OpeningContent(app: AppState, planMode: Boolean, onBuildPlan: () -> Unit) {
+private fun OpeningContent(app: AppState, planMode: Boolean, onBuildPlan: () -> Unit, typed: String = "") {
     val nav = LocalNavigator.current
     val quick = quickLogs(app.evaluator, app.today())
-    if (!planMode && quick.isNotEmpty()) {
-        Column {
-            SectionLabel("Quick log")
-            quick.forEach { q ->
+    // On a wide panel the quick logs and the ways to make a plan sit side by side.
+    TwoPane(
+        minWidth = if (!planMode && quick.isNotEmpty()) 560.dp else Dp.Infinity,
+        start = {
+            if (!planMode && quick.isNotEmpty()) {
+                Column {
+                    SectionLabel("Quick log")
+                    quick.forEach { q ->
+                        ListRow(
+                            title = q.target.title,
+                            subtitle = q.subtitle,
+                            onClick = { nav.push(Route.Target(q.target.id)) },
+                            trailing = {
+                                // The same round tick / "+1" as the Today sheet.
+                                if (q.buttonLabel == "Tick") {
+                                    CircleAction(icon = MellowIcons.Check, contentDescription = "Tick off", onClick = { q.log(app) })
+                                } else {
+                                    CircleAction(text = q.buttonLabel, onClick = { q.log(app) })
+                                }
+                            }
+                        )
+                    }
+                }
+            }
+        },
+        end = {
+            Column {
+                SectionLabel("Make a plan")
                 ListRow(
-                    title = q.target.title,
-                    subtitle = q.subtitle,
-                    onClick = { nav.push(Route.Target(q.target.id)) },
-                    trailing = { SmallPillButton(q.buttonLabel, { q.log(app) }, filled = false) }
+                    title = "Build a plan with Milo",
+                    subtitle = "Describe it, like “gym four times a week”",
+                    onClick = onBuildPlan,
+                    trailing = { Chevron() }
+                )
+                ListRow(
+                    title = "Make one by hand",
+                    subtitle = "Name, how often, parts",
+                    // Whatever is already typed becomes the name.
+                    onClick = { nav.push(Route.Create(title = typed.trim().ifBlank { null })) },
+                    trailing = { Chevron() }
                 )
             }
         }
-    }
-    Column {
-        SectionLabel("Make a plan")
-        ListRow(
-            title = "Build a plan with Milo",
-            subtitle = "Describe it, like “gym four times a week”",
-            onClick = onBuildPlan,
-            trailing = { Chevron() }
-        )
-        ListRow(
-            title = "Make one by hand",
-            subtitle = "Name, how often, parts",
-            onClick = { nav.push(Route.Create()) },
-            trailing = { Chevron() }
-        )
-    }
+    )
 }
 
 /** Mock Milo 3: the user's matching tasks, then ask Milo, then make it new. */
@@ -354,7 +409,7 @@ private fun SearchResults(app: AppState, query: String, onAsk: () -> Unit) {
         ListRow(
             title = "New: “$query”",
             subtitle = "Set it up by hand",
-            onClick = { nav.push(Route.Create()) },
+            onClick = { nav.push(Route.Create(title = query)) },
             trailing = { CircleAction(icon = MellowIcons.Plus, contentDescription = "New") }
         )
     }
@@ -436,4 +491,17 @@ private fun MiloInputPill(
             }
         }
     )
+}
+
+/** The last few past exchanges for this thread, and a way to all of them. */
+@Composable
+private fun EarlierChats(app: AppState, targetId: String?) {
+    val nav = LocalNavigator.current
+    val past = app.chatHistory(targetId)
+    if (past.isEmpty()) return
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        SectionLabel("Earlier")
+        past.takeLast(2).asReversed().forEach { HistoryExchange(it, compact = true) }
+        TextLink(if (past.size > 2) "See all ${past.size}" else "See history", { nav.push(Route.MiloHistory(targetId)) })
+    }
 }

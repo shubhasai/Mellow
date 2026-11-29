@@ -13,6 +13,9 @@ internal enum class Resolution { OPEN, ADDED, DISMISSED }
 /** One exchange on screen: what the user said and, once it arrives, Milo's turn. */
 @Stable
 internal class MiloEntry(val message: String, val deep: Boolean) {
+    /** The earlier entry whose open draft plan this message changes, if any. */
+    var revises: MiloEntry? = null
+
     var turn by mutableStateOf<MiloTurn?>(null)
     var failed by mutableStateOf<String?>(null)
 

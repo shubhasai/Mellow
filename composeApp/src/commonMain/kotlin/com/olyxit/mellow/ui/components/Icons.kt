@@ -20,6 +20,7 @@ object MellowIcons {
     val Minus = strokeIcon("Minus", "M5 12h14")
     val Check = strokeIcon("Check", "M20 6 9 17l-5-5")
     val ChevronRight = strokeIcon("ChevronRight", "m9 18 6-6-6-6")
+    val ChevronUp = strokeIcon("ChevronUp", "m6 15 6-6 6 6")
     val ChevronDown = strokeIcon("ChevronDown", "m6 9 6 6 6-6")
     val Mic = strokeIcon("Mic", "M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z", "M19 10v2a7 7 0 0 1-14 0v-2", "M12 19v3")
     val Stop = strokeIcon("Stop", "M7 7h10v10H7z")

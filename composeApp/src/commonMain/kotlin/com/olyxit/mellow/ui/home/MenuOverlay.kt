@@ -33,6 +33,8 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.ui.components.GlassIconButton
+import com.olyxit.mellow.ui.components.LocalWideLayout
+import com.olyxit.mellow.ui.components.WideMetrics
 import com.olyxit.mellow.ui.components.MellowIcons
 import com.olyxit.mellow.ui.components.PillShape
 import com.olyxit.mellow.ui.components.quietClickable
@@ -67,12 +69,17 @@ fun MenuOverlay(open: Boolean, onDismiss: () -> Unit) {
                     .background(MellowColors.Scrim)
                     .quietClickable(onClick = onDismiss)
             )
-            // Same insets and padding as SceneTopBar, so the close button sits on the menu button.
+            // Same insets and padding as SceneTopBar (phones) or the bar above the wide panel,
+            // so the close button sits exactly on the menu button.
+            val wide = LocalWideLayout.current
             Column(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                    .then(
+                        if (wide) Modifier.padding(end = WideMetrics.Gutter, top = WideMetrics.TopPad)
+                        else Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
+                    ),
                 horizontalAlignment = Alignment.End,
                 verticalArrangement = Arrangement.spacedBy(14.dp)
             ) {

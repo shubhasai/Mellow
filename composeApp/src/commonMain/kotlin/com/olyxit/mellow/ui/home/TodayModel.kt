@@ -268,19 +268,12 @@ private fun countsTowardsToday(t: Target): Boolean = when {
     else -> true
 }
 
-private val SIMPLE_UNITS = setOf(
-    "", "glass", "glasses", "cup", "cups", "dose", "doses", "set", "sets", "question", "questions",
-    "time", "times", "serving", "servings", "tablet", "tablets", "pill", "pills", "session", "sessions",
-    "lesson", "lessons", "problem", "problems", "chapter", "chapters", "day", "days"
-)
-
-/** A count whose obvious step is one: tapping logs +1 instead of opening the amount screen. */
+/** A small whole-number goal, whatever its unit: tapping logs +1 instead of opening the amount screen. */
 internal fun isSimpleCount(t: Target): Boolean {
     val goal = t.targetValue ?: return false
     return t.trackingMode == TrackingMode.REACH_TARGET &&
         t.aggregation == Aggregation.SUM &&
-        goal >= 1.0 && goal <= 20.0 && goal == kotlin.math.floor(goal) &&
-        t.unit.trim().lowercase() in SIMPLE_UNITS
+        goal >= 1.0 && goal <= 20.0 && goal == kotlin.math.floor(goal)
 }
 
 private fun withContext(context: String?, detail: String) = if (context.isNullOrBlank()) detail else "$context · $detail"
@@ -355,14 +348,6 @@ private fun groupDetail(t: Target, ev: EvaluationResult, kids: List<Pair<Target,
     }
 }
 
-private fun partNoun(t: Target, n: Int): String {
-    val words = (t.tags + t.title).joinToString(" ").lowercase()
-    fun has(vararg keys: String) = keys.any { it in words }
-    val noun = when {
-        has("gym", "fitness", "workout", "exercise", "pull", "push", "leg", "core", "lift") -> "exercise"
-        has("medic", "pill", "tablet") -> "medication"
-        has("budget", "spend") -> "budget"
-        else -> "part"
-    }
-    return if (n == 1) noun else noun + "s"
-}
+/** Parts are just "parts": the app does not guess what a plan is about from its name. */
+@Suppress("UNUSED_PARAMETER")
+private fun partNoun(t: Target, n: Int): String = if (n == 1) "part" else "parts"

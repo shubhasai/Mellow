@@ -90,7 +90,8 @@ fun MiloBar(onClick: () -> Unit, modifier: Modifier = Modifier, placeholder: Str
 }
 
 /**
- * Milo's thought, shown beside Milo in the scene. The tail corner points down-left at Milo.
+ * Milo's thought, shown beside Milo in the scene. The tail corner points down-left at Milo, or
+ * down-right with [tailEnd] (the bubble sits up and to the left of Milo).
  * Keep the text to a sentence or two.
  */
 @Composable
@@ -100,10 +101,12 @@ fun SpeechBubble(
     primary: String? = null,
     onPrimary: () -> Unit = {},
     secondary: String? = null,
-    onSecondary: () -> Unit = {}
+    onSecondary: () -> Unit = {},
+    tailEnd: Boolean = false
 ) {
-    val shape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
-    Column(modifier.widthIn(max = 200.dp).glass(shape, MellowColors.GlassStrong).padding(horizontal = 14.dp, vertical = 12.dp)) {
+    val shape = if (tailEnd) RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
+    else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
+    Column(modifier.widthIn(max = if (LocalWideLayout.current) 260.dp else 200.dp).glass(shape, MellowColors.GlassStrong).padding(horizontal = 14.dp, vertical = 12.dp)) {
         Text(text, style = MellowTheme.type.bodySmall)
         if (primary != null || secondary != null) {
             Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {

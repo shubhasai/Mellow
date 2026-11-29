@@ -17,6 +17,10 @@ import com.olyxit.mellow.ui.LocalAppState
 import com.olyxit.mellow.ui.components.CircleAction
 import com.olyxit.mellow.ui.components.CircleStyle
 import com.olyxit.mellow.ui.components.ListRow
+import com.olyxit.mellow.ui.components.LocalWideLayout
+import com.olyxit.mellow.ui.components.SideBySide
+import com.olyxit.mellow.ui.components.balancedHalves
+import com.olyxit.mellow.ui.components.panelSplits
 import com.olyxit.mellow.ui.components.MellowIcons
 import com.olyxit.mellow.ui.components.MiloBar
 import com.olyxit.mellow.ui.components.Scene
@@ -31,6 +35,11 @@ import com.olyxit.mellow.voiceAvailable
 
 @Composable
 fun TodayScreen() {
+    // On a wide window Home already shows the whole day beside the scene.
+    if (LocalWideLayout.current) {
+        HomeScreen()
+        return
+    }
     val app = LocalAppState.current
     val nav = LocalNavigator.current
     val now = rememberNow(app)
@@ -49,34 +58,59 @@ fun TodayScreen() {
                 )
             }
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                verticalAlignment = Alignment.Bottom,
-                horizontalArrangement = Arrangement.SpaceBetween
-            ) {
-                Column(Modifier.weight(1f)) {
-                    if (model.doneCount > 0) Text("${model.doneCount} done", style = MellowTheme.type.label)
-                    Text(model.headline(), style = MellowTheme.type.headline)
-                }
-                SmallPillButton("New", onClick = { nav.push(Route.Create()) }, icon = MellowIcons.Plus, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
-            }
+            TodayHeader(model, title = model.headline())
+            TodayList(model)
+        }
+    }
+}
 
-            if (model.isEmpty) {
-                Text(
-                    "Nothing is due today. Add something new, or tell Milo what you have in mind.",
-                    style = MellowTheme.type.body.copy(color = MellowColors.Muted)
-                )
-            }
+/** "3 done" over [title], with "New" at the end. */
+@Composable
+internal fun TodayHeader(model: TodayModel, title: String) {
+    val nav = LocalNavigator.current
+    Row(
+        modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+        verticalAlignment = Alignment.Bottom,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Column(Modifier.weight(1f)) {
+            if (model.doneCount > 0) Text("${model.doneCount} done", style = MellowTheme.type.label)
+            Text(title, style = MellowTheme.type.headline)
+        }
+        SmallPillButton("New", onClick = { nav.push(Route.Create()) }, icon = MellowIcons.Plus, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
+    }
+}
 
-            Column {
-                model.sections.forEach { section ->
-                    SectionLabel(section.label)
-                    section.items.forEach { item ->
-                        TodayRow(item, onOpen = { nav.push(Route.Target(item.target.id)) }, onAction = { runTodayAction(app, nav, item) })
-                    }
+/**
+ * The day's sections with a tick / add / open per row. On a wide panel the sections flow into
+ * two columns (left first), each section kept whole.
+ */
+@Composable
+internal fun TodayList(model: TodayModel) {
+    val app = LocalAppState.current
+    val nav = LocalNavigator.current
+    if (model.isEmpty) {
+        Text(
+            "Nothing is due today. Add something new, or tell Milo what you have in mind.",
+            style = MellowTheme.type.body.copy(color = MellowColors.Muted)
+        )
+    }
+    @Composable
+    fun sections(list: List<TodaySection>) {
+        Column {
+            list.forEach { section ->
+                SectionLabel(section.label)
+                section.items.forEach { item ->
+                    TodayRow(item, onOpen = { nav.push(Route.Target(item.target.id)) }, onAction = { runTodayAction(app, nav, item) })
                 }
             }
         }
+    }
+    if (panelSplits(600.dp) && model.sections.size > 1) {
+        val (left, right) = balancedHalves(model.sections) { it.items.size + 1 }
+        SideBySide({ sections(left) }, { sections(right) })
+    } else {
+        sections(model.sections)
     }
 }
 

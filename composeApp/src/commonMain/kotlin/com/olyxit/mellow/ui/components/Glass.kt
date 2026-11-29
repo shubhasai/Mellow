@@ -33,7 +33,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -139,11 +141,12 @@ fun CircleAction(
     }
 }
 
-/** Full-width sage pill, 52 dp. One per screen at most. */
+/** Full-width sage pill, 52 dp (at most [WideMetrics.ButtonMaxWidth] on wide windows). One per screen at most. */
 @Composable
 fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true, icon: ImageVector? = null) {
     Row(
         modifier = modifier
+            .wideMaxWidth(WideMetrics.ButtonMaxWidth)
             .fillMaxWidth()
             .height(52.dp)
             .alpha(if (enabled) 1f else 0.45f)
@@ -166,6 +169,7 @@ fun PrimaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifi
 fun SecondaryButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, enabled: Boolean = true) {
     Box(
         modifier = modifier
+            .wideMaxWidth(WideMetrics.ButtonMaxWidth)
             .fillMaxWidth()
             .height(52.dp)
             .alpha(if (enabled) 1f else 0.45f)
@@ -264,13 +268,13 @@ fun ListRow(
     }
 }
 
-/** A floating glass card on the scene (the Next card). */
+/** A floating glass card on the scene (the Next card). [fill] changes the glass, e.g. inside a panel. */
 @Composable
-fun GlassCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, content: @Composable RowScope.() -> Unit) {
+fun GlassCard(modifier: Modifier = Modifier, onClick: (() -> Unit)? = null, fill: Color = MellowColors.Glass, content: @Composable RowScope.() -> Unit) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .glass(CardShape)
+            .glass(CardShape, fill)
             .then(if (onClick != null) Modifier.clickable(onClick = onClick) else Modifier)
             .padding(start = 20.dp, top = 16.dp, end = 16.dp, bottom = 16.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -299,6 +303,11 @@ fun MellowField(
     textStyle: TextStyle = MellowTheme.type.button.copy(fontWeight = androidx.compose.ui.text.font.FontWeight.Normal),
     trailing: (@Composable () -> Unit)? = null
 ) {
+    // On a one-line field the return key reads "Done" and closes the keyboard.
+    val focusManager = LocalFocusManager.current
+    val plainAction = keyboardOptions.imeAction == ImeAction.Unspecified || keyboardOptions.imeAction == ImeAction.Default
+    val options = if (singleLine && plainAction) keyboardOptions.copy(imeAction = ImeAction.Done) else keyboardOptions
+    val actions = if (keyboardActions === KeyboardActions.Default) KeyboardActions(onDone = { focusManager.clearFocus() }) else keyboardActions
     BasicTextField(
         value = value,
         onValueChange = onValueChange,
@@ -307,8 +316,8 @@ fun MellowField(
         minLines = minLines,
         textStyle = textStyle,
         cursorBrush = SolidColor(MellowColors.Sage),
-        keyboardOptions = keyboardOptions,
-        keyboardActions = keyboardActions,
+        keyboardOptions = options,
+        keyboardActions = actions,
         decorationBox = { inner ->
             Row(
                 modifier = Modifier

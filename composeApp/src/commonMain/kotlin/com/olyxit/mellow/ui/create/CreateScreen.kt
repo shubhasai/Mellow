@@ -16,7 +16,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import com.olyxit.mellow.ui.components.AdaptiveGrid
 import com.olyxit.mellow.ui.components.ChoiceChip
+import com.olyxit.mellow.ui.components.TwoPane
 import com.olyxit.mellow.ui.components.FieldShape
 import com.olyxit.mellow.ui.components.SmallPillButton
 import com.olyxit.mellow.ui.components.quietClickable
@@ -60,7 +62,7 @@ private enum class Step { NAME, OFTEN, PARTS, REVIEW }
  * route. With [parentId] it adds one part under that target.
  */
 @Composable
-fun CreateTargetScreen(parentId: String?) {
+fun CreateTargetScreen(parentId: String?, initialTitle: String? = null) {
     val app = LocalAppState.current
     val nav = LocalNavigator.current
     val evaluator = app.evaluator
@@ -76,7 +78,8 @@ fun CreateTargetScreen(parentId: String?) {
     }
 
     var step by remember { mutableStateOf(Step.NAME) }
-    var title by remember { mutableStateOf("") }
+    // Coming from search ("New: read 20 pages") the name is already typed.
+    var title by remember { mutableStateOf(initialTitle?.trim().orEmpty()) }
     var kind by remember { mutableStateOf(Kind.TICK) }
     var numberText by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("") }
@@ -91,9 +94,29 @@ fun CreateTargetScreen(parentId: String?) {
         )
     }
     var parts by remember { mutableStateOf(listOf<PartDraft>()) }
-    /** The part open in the inline sub-form, and its index (-1 = new). */
-    var editing by remember { mutableStateOf<PartDraft?>(null) }
-    var editingIndex by remember { mutableIntStateOf(-1) }
+    /** Where the open part sits in the tree of parts: empty = the list; [1, 0] = first part of the second part. */
+    var path by remember { mutableStateOf(listOf<Int>()) }
+    /** The path of a part that was just added and not yet kept. */
+    var newAt by remember { mutableStateOf<List<Int>?>(null) }
+
+    fun openNew(under: List<Int>) {
+        val at = under + parts.childrenAt(under).size
+        parts = parts.appendAt(under, PartDraft())
+        path = at
+        newAt = at
+    }
+    fun removeOpen() {
+        parts = parts.change(path) { null }
+        path = path.dropLast(1)
+        newAt = null
+    }
+    /** Leaves the open part, dropping it when it never got a name. */
+    fun closeOpen() {
+        if (parts.at(path)?.title.isNullOrBlank()) removeOpen() else {
+            path = path.dropLast(1)
+            newAt = null
+        }
+    }
 
     val steps = buildList {
         add(Step.NAME)
@@ -111,7 +134,7 @@ fun CreateTargetScreen(parentId: String?) {
 
     fun back() {
         when {
-            editing != null -> editing = null
+            path.isNotEmpty() -> closeOpen()
             index > 0 -> step = steps[index - 1]
             else -> nav.pop()
         }
@@ -119,7 +142,7 @@ fun CreateTargetScreen(parentId: String?) {
     fun next() {
         if (index < steps.lastIndex) step = steps[index + 1]
     }
-    PlatformBackHandler(enabled = editing != null || index > 0) { back() }
+    PlatformBackHandler(enabled = path.isNotEmpty() || index > 0) { back() }
 
     val draft = CreateDraft(title, kind, number, unit, schedule, if (kind == Kind.PLAN) parts else emptyList())
     val siblings = app.targets.filter { it.parentId == parentId }
@@ -131,20 +154,16 @@ fun CreateTargetScreen(parentId: String?) {
     SceneSheetScaffold(
         scene = scene,
         onBack = { back() },
+        // Only the first step leaves the flow; later steps and the part form step back.
+        closesOnBack = nav.depth <= 2 && index == 0 && path.isEmpty(),
         showMilo = false,
         bottomBar = {
             when {
-                editing != null -> PartEditorButtons(
-                    part = editing!!,
-                    isNew = editingIndex < 0,
-                    onSave = { p ->
-                        parts = if (editingIndex < 0) parts + p else parts.toMutableList().also { it[editingIndex] = p }
-                        editing = null
-                    },
-                    onRemove = {
-                        if (editingIndex >= 0) parts = parts.filterIndexed { i, _ -> i != editingIndex }
-                        editing = null
-                    }
+                path.isNotEmpty() -> PartEditorButtons(
+                    part = parts.at(path) ?: PartDraft(),
+                    isNew = newAt == path,
+                    onSave = { closeOpen() },
+                    onRemove = { removeOpen() }
                 )
                 step == Step.NAME -> {
                     PrimaryButton("Next", { next() }, enabled = title.isNotBlank() && (!kind.needsNumber || number != null))
@@ -168,13 +187,20 @@ fun CreateTargetScreen(parentId: String?) {
             }
         }
     ) {
-        val open = editing
+        val open = parts.at(path)
         if (open != null) {
+            // The names above this part: "Gym plan · Pull day".
+            val above = listOf(shownTitle) + (1 until path.size).mapNotNull { n -> parts.at(path.take(n))?.title?.ifBlank { null } }
             PartEditor(
                 part = open,
-                planTitle = shownTitle,
-                kicker = "$shownTitle · ${if (editingIndex < 0) "add a part" else "edit a part"}",
-                onChange = { editing = it }
+                parentTitle = above.last(),
+                kicker = above.joinToString(" · ") + " · " + (if (newAt == path) "add a part" else "edit a part"),
+                topLevel = path.size == 1,
+                canNest = path.size < MAX_PART_DEPTH,
+                onChange = { changed -> parts = parts.change(path) { changed } },
+                onOpenChild = { i -> path = path + i },
+                onAddChild = { openNew(path) },
+                onRemoveChild = { i -> parts = parts.change(path + i) { null } }
             )
             return@SceneSheetScaffold
         }
@@ -201,10 +227,7 @@ fun CreateTargetScreen(parentId: String?) {
                 kicker = kicker,
                 schedule = schedule,
                 parts = parts,
-                onOpen = { i ->
-                    editingIndex = i
-                    editing = if (i < 0) PartDraft() else parts[i]
-                },
+                onOpen = { i -> if (i < 0) openNew(emptyList()) else path = listOf(i) },
                 onRemove = { i -> parts = parts.filterIndexed { j, _ -> j != i } }
             )
             Step.REVIEW -> {
@@ -246,10 +269,9 @@ private fun ColumnScope.NameStep(
     SheetHeader(title = "What is it?", kicker = kicker)
     MellowField(title, onTitle, placeholder = "Gym plan, read 20 pages, budget")
     SectionLabel("How will you keep track?")
-    Column {
-        Kind.entries.filter { allowPlan || it != Kind.PLAN }.forEach { k ->
-            RadioRow(k.label, k.hint, kind == k) { onKind(k) }
-        }
+    // The choices in a grid on a wide panel.
+    AdaptiveGrid(Kind.entries.filter { allowPlan || it != Kind.PLAN }, minCell = 260.dp, maxColumns = 2, gap = 32.dp) { k ->
+        RadioRow(k.label, k.hint, kind == k) { onKind(k) }
     }
     if (kind.needsNumber) {
         SectionLabel(kind.numberQuestion)
@@ -271,17 +293,16 @@ private fun ColumnScope.PartsStep(
         "Add the days or parts. The plan is done when its parts are."
     }
     SheetHeader(title = "What's in it?", kicker = kicker, subtitle = subtitle)
-    Column {
-        parts.forEachIndexed { i, p ->
-            ListRow(
-                title = p.title,
-                subtitle = partSubtitle(p),
-                onClick = { onOpen(i) },
-                trailing = {
-                    CircleAction(icon = MellowIcons.Close, style = CircleStyle.Plain, contentDescription = "Remove ${p.title}", onClick = { onRemove(i) })
-                }
-            )
-        }
+    // Two columns of parts on a wide panel.
+    AdaptiveGrid(parts.withIndex().toList(), minCell = 260.dp, maxColumns = 2, gap = 32.dp) { (i, p) ->
+        ListRow(
+            title = p.title,
+            subtitle = partSubtitle(p),
+            onClick = { onOpen(i) },
+            trailing = {
+                CircleAction(icon = MellowIcons.Close, style = CircleStyle.Plain, contentDescription = "Remove ${p.title}", onClick = { onRemove(i) })
+            }
+        )
     }
     AddRow(if (parts.isEmpty()) "Add a part…" else "Add another…") { onOpen(-1) }
 }
@@ -307,77 +328,105 @@ fun AddRow(text: String, onClick: () -> Unit) {
 // ------------------------------------------------------------------ the part sub-form (Create 3b)
 
 @Composable
-private fun ColumnScope.PartEditor(part: PartDraft, planTitle: String, kicker: String, onChange: (PartDraft) -> Unit) {
+private fun ColumnScope.PartEditor(
+    part: PartDraft,
+    parentTitle: String,
+    kicker: String,
+    topLevel: Boolean,
+    canNest: Boolean,
+    onChange: (PartDraft) -> Unit,
+    onOpenChild: (Int) -> Unit,
+    onAddChild: () -> Unit,
+    onRemoveChild: (Int) -> Unit
+) {
     SheetHeader(title = if (part.title.isBlank()) "A new part" else part.title, kicker = kicker)
-    MellowField(part.title, { onChange(part.copy(title = it)) }, placeholder = "Pull day, chapter one")
+    // On a wide panel: name and kind on the left, when and its own parts on the right.
+    TwoPane(
+        start = {
+            MellowField(part.title, { onChange(part.copy(title = it)) }, placeholder = "Pull day, chapter one")
 
-    SectionLabel("How will you keep track?")
-    Column {
-        listOf(Kind.TICK, Kind.REACH, Kind.UNDER, Kind.DOWN_TO).forEach { k ->
-            RadioRow(k.label, null, part.kind == k) { onChange(part.copy(kind = k)) }
-        }
-    }
-    if (part.kind.needsNumber) {
-        var numberText by remember(part.id) { mutableStateOf(part.number?.pretty().orEmpty()) }
-        SectionLabel(part.kind.numberQuestion)
-        NumberUnitFields(numberText, { numberText = it; onChange(part.copy(number = parseNumber(it))) }, part.unit, { onChange(part.copy(unit = it)) })
-    }
-
-    SectionLabel("When?")
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        ChoiceChip("Same days as $planTitle", part.sameDays, { onChange(part.copy(sameDays = true)) })
-        ChoiceChip("Its own days", !part.sameDays, { onChange(part.copy(sameDays = false)) })
-    }
-    if (!part.sameDays) {
-        WeekdayChips(part.weekDays, { onChange(part.copy(weekDays = it)) }, anyLabel = "Any day")
-    }
-
-    SubPartsEditor(part, onChange)
-}
-
-/** One level down: exercises in a day. Each is ticked off, or counted when it has a number. */
-@Composable
-private fun SubPartsEditor(part: PartDraft, onChange: (PartDraft) -> Unit) {
-    var title by remember(part.id) { mutableStateOf("") }
-    var numberText by remember(part.id) { mutableStateOf("") }
-    var unit by remember(part.id) { mutableStateOf("") }
-    SectionLabel("Its own parts (optional)")
-    Column {
-        part.parts.forEachIndexed { i, sub ->
-            ListRow(
-                title = sub.title,
-                subtitle = if (sub.kind.needsNumber) goalWords(sub.kind, sub.number, sub.unit).replaceFirstChar { it.uppercase() } else "Tick it off",
-                trailing = {
-                    CircleAction(
-                        icon = MellowIcons.Close, style = CircleStyle.Plain, contentDescription = "Remove ${sub.title}",
-                        onClick = { onChange(part.copy(parts = part.parts.filterIndexed { j, _ -> j != i })) }
-                    )
+            SectionLabel("How will you keep track?")
+            Column {
+                listOf(Kind.TICK, Kind.REACH, Kind.UNDER, Kind.DOWN_TO).forEach { k ->
+                    RadioRow(k.label, null, part.kind == k) { onChange(part.copy(kind = k)) }
                 }
-            )
-        }
-    }
-    MellowField(title, { title = it }, placeholder = "Lat pulldown")
-    NumberUnitFields(numberText, { numberText = it }, unit, { unit = it }, unitHint = "sets, mins")
-    Text(
-        "Leave the number empty to just tick it off.",
-        style = MellowTheme.type.body.copy(color = MellowColors.Muted)
-    )
-    SmallPillButton(
-        "Add to ${part.title.ifBlank { "this part" }}",
-        {
-            if (title.isNotBlank()) {
-                val n = parseNumber(numberText)
-                val sub = PartDraft(title = title.trim(), kind = if (n != null) Kind.REACH else Kind.TICK, number = n, unit = if (n != null) unit.trim() else "")
-                onChange(part.copy(parts = part.parts + sub))
-                title = ""
-                numberText = ""
-                unit = ""
+            }
+            if (part.kind.needsNumber) {
+                var numberText by remember(part.id) { mutableStateOf(part.number?.pretty().orEmpty()) }
+                SectionLabel(part.kind.numberQuestion)
+                NumberUnitFields(numberText, { numberText = it; onChange(part.copy(number = parseNumber(it))) }, part.unit, { onChange(part.copy(unit = it)) })
             }
         },
-        icon = MellowIcons.Plus,
-        filled = false
+        end = {
+            if (topLevel) {
+                SectionLabel("When?")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip("Same days as $parentTitle", part.sameDays, { onChange(part.copy(sameDays = true)) })
+                    ChoiceChip("Its own days", !part.sameDays, { onChange(part.copy(sameDays = false)) })
+                }
+                if (!part.sameDays) {
+                    WeekdayChips(part.weekDays, { onChange(part.copy(weekDays = it)) }, anyLabel = "Any day")
+                }
+            } else {
+                Text("It is due whenever $parentTitle is.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
+            }
+
+            // Parts can have their own parts, as deep as the plan needs.
+            if (canNest) {
+                SectionLabel("Its own parts (optional)")
+                Column {
+                    part.parts.forEachIndexed { i, sub ->
+                        ListRow(
+                            title = sub.title.ifBlank { "Untitled" },
+                            subtitle = partSubtitle(sub),
+                            onClick = { onOpenChild(i) },
+                            trailing = {
+                                CircleAction(
+                                    icon = MellowIcons.Close, style = CircleStyle.Plain, contentDescription = "Remove ${sub.title}",
+                                    onClick = { onRemoveChild(i) }
+                                )
+                            }
+                        )
+                    }
+                }
+                if (part.title.isNotBlank()) {
+                    AddRow("Add a part to ${part.title.trim()}…", onAddChild)
+                } else {
+                    Text("Name this part first, then add its own parts.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
+                }
+            }
+        }
     )
 }
+
+/** How many levels of parts the create flow lets you nest under a plan. */
+private const val MAX_PART_DEPTH = 5
+
+private fun List<PartDraft>.at(path: List<Int>): PartDraft? {
+    var level = this
+    var found: PartDraft? = null
+    for (i in path) {
+        found = level.getOrNull(i) ?: return null
+        level = found.parts
+    }
+    return found
+}
+
+private fun List<PartDraft>.childrenAt(path: List<Int>): List<PartDraft> = if (path.isEmpty()) this else at(path)?.parts.orEmpty()
+
+/** Replaces the part at [path] with what [f] returns, or removes it when that is null. */
+private fun List<PartDraft>.change(path: List<Int>, f: (PartDraft) -> PartDraft?): List<PartDraft> {
+    if (path.isEmpty()) return this
+    val i = path.first()
+    return if (path.size == 1) {
+        mapIndexedNotNull { j, p -> if (j == i) f(p) else p }
+    } else {
+        mapIndexed { j, p -> if (j == i) p.copy(parts = p.parts.change(path.drop(1), f)) else p }
+    }
+}
+
+private fun List<PartDraft>.appendAt(path: List<Int>, part: PartDraft): List<PartDraft> =
+    if (path.isEmpty()) this + part else change(path) { it.copy(parts = it.parts + part) }
 
 @Composable
 private fun PartEditorButtons(part: PartDraft, isNew: Boolean, onSave: (PartDraft) -> Unit, onRemove: () -> Unit) {
@@ -410,8 +459,17 @@ private fun reviewSentences(d: CreateDraft, parent: Target?, today: LocalDate): 
                     else -> "on ${daysPlural(p.weekDays)}"
                 }
                 val goal = if (p.kind.needsNumber) ", ${goalWords(p.kind, p.number, p.unit)}" else ""
-                val subs = if (p.parts.isEmpty()) "" else ": " + joinAnd(p.parts.map { it.title })
+                val deeper = p.parts.any { it.parts.isNotEmpty() }
+                val subs = if (p.parts.isEmpty() || deeper) "" else ": " + joinAnd(p.parts.map { it.title })
                 lines += "${p.title} $days$goal$subs."
+                // Deeper trees read better as an outline than as one long sentence.
+                if (deeper) {
+                    fun outline(part: PartDraft, depth: Int) {
+                        lines += "   ".repeat(depth) + "– " + part.title
+                        part.parts.forEach { outline(it, depth + 1) }
+                    }
+                    p.parts.forEach { outline(it, 1) }
+                }
             }
         }
     }

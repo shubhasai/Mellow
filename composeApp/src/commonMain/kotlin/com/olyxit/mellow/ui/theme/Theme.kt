@@ -48,7 +48,7 @@ object MellowColors {
     /** Pills, round buttons, cards floating on the scene. */
     val Glass = Color(0xBDFFFFFF)
     /** The big sheet. */
-    val GlassSheet = Color(0xE0FAF8F5)
+    val GlassSheet = Color(0xB8FAF8F5)
     /** Speech bubble, menus: nearly solid. */
     val GlassStrong = Color(0xEBFFFFFF)
     /** Inset wells inside a sheet: fields, set pills, action circles. */
@@ -134,7 +134,24 @@ fun MellowTheme(content: @Composable () -> Unit) {
         surface = MellowColors.Cream,
         onBackground = ink,
         onSurface = ink,
-        error = MellowColors.Error
+        error = MellowColors.Error,
+        // Material pieces we do use (the date and time pickers) pick these up.
+        primaryContainer = MellowColors.Hairline,
+        onPrimaryContainer = ink,
+        secondaryContainer = MellowColors.Hairline,
+        onSecondaryContainer = ink,
+        tertiaryContainer = MellowColors.Hairline,
+        onTertiaryContainer = ink,
+        surfaceVariant = MellowColors.Linen,
+        onSurfaceVariant = MellowColors.Label,
+        surfaceContainerLowest = Color.White,
+        surfaceContainerLow = MellowColors.Cream,
+        surfaceContainer = MellowColors.Cream,
+        surfaceContainerHigh = MellowColors.Cream,
+        surfaceContainerHighest = MellowColors.Linen,
+        surfaceTint = MellowColors.Sage,
+        outline = MellowColors.Muted,
+        outlineVariant = MellowColors.Hairline
     )
     CompositionLocalProvider(LocalMellowType provides type) {
         MaterialTheme(colorScheme = scheme, content = content)

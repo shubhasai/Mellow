@@ -16,6 +16,7 @@ import com.olyxit.mellow.currentPlatform
 import com.olyxit.mellow.fetchRemoteAiConfig
 import com.olyxit.mellow.isOnline
 import com.olyxit.mellow.shared.ai.Milo
+import com.olyxit.mellow.shared.ai.ModelChoice
 import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.engine.TargetEvaluator
@@ -23,6 +24,8 @@ import com.olyxit.mellow.shared.model.ChatScope
 import com.olyxit.mellow.shared.model.CloudConsent
 import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.shared.model.TargetLog
+import com.olyxit.mellow.shared.store.ChatOutcome
+import com.olyxit.mellow.shared.store.ChatRecord
 import com.olyxit.mellow.shared.store.DemoSeedData
 import com.olyxit.mellow.shared.store.LocalStore
 import com.olyxit.mellow.shared.store.UndoBatch
@@ -64,6 +67,16 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         set(value) {
             consentState = value
             milo.consent = value
+        }
+
+    private var modelChoiceState by mutableStateOf(milo.modelChoice)
+
+    /** Which model Milo uses: Auto, or the user's override. */
+    var modelChoice: ModelChoice
+        get() = modelChoiceState
+        set(value) {
+            modelChoiceState = value
+            milo.modelChoice = value
         }
 
     private var healthUploadState by mutableStateOf(store.syncHealthData)
@@ -132,13 +145,20 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     // ---------------------------------------------------------------- Milo
 
     /** One turn with Milo. Low-risk actions are already applied when this returns. */
-    suspend fun askMilo(message: String, targetId: String? = null, deep: Boolean = false): MiloTurn {
+    suspend fun askMilo(
+        message: String,
+        targetId: String? = null,
+        deep: Boolean = false,
+        /** An open draft plan this message should change; see [Milo.send]. */
+        revising: List<PlannedAction> = emptyList()
+    ): MiloTurn {
         milo.online = isOnline()
         val turn = milo.send(
             message,
             scope = if (targetId != null) ChatScope.TARGET_SCOPED else ChatScope.GLOBAL,
             targetId = targetId,
-            deep = deep
+            deep = deep,
+            revising = revising
         )
         revision++
         return turn
@@ -149,6 +169,26 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
 
     /** Undoes one batch of Milo's changes, or the latest. */
     fun undo(batchId: String? = null): UndoBatch? = milo.undo(batchId).also { revision++ }
+
+    // ---------------------------------------------------------------- Milo's history
+
+    /** Past exchanges with Milo, oldest first: one task's thread, or everything when null. */
+    fun chatHistory(targetId: String? = null, all: Boolean = false): List<ChatRecord> {
+        revision
+        return store.chatHistory(if (all) null else threadOf(targetId))
+    }
+
+    fun setChatOutcome(id: String?, outcome: ChatOutcome) {
+        if (id != null) mutate { setChatOutcome(id, outcome) }
+    }
+
+    /** Forgets every conversation kept on this device. */
+    fun clearChatHistory() {
+        mutate { clearChatHistory() }
+        milo.forgetConversations()
+    }
+
+    private fun threadOf(targetId: String?) = if (targetId != null) "target:$targetId" else "global"
 
     // ---------------------------------------------------------------- sync, start-up
 

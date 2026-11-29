@@ -31,6 +31,10 @@ import com.olyxit.mellow.ui.components.SheetHeader
 import com.olyxit.mellow.ui.components.SmallPillButton
 import com.olyxit.mellow.ui.components.TextLink
 import com.olyxit.mellow.ui.components.Well
+import com.olyxit.mellow.ui.components.TwoPane
+import com.olyxit.mellow.ui.components.wideMaxWidth
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.ui.components.sceneFor
 import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.nav.Route
@@ -61,23 +65,33 @@ fun TargetNotesScreen(targetId: String) {
         if (!hasDetails && target.attachments.isEmpty()) {
             Text("Nothing here yet. Form cues, a link to a video, a photo of the machine settings: anything worth keeping.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
         }
-        if (hasDetails) {
-            Well { NotesMarkdown(target.details) }
-        }
-
         val photos = target.attachments.filter { it.type == AttachmentType.IMAGE || it.type == AttachmentType.GIF }
         val videos = target.attachments.filter { it.type == AttachmentType.VIDEO }
         val links = target.attachments.filter { it.type == AttachmentType.LINK }
-        listOf("Photos" to photos, "Videos" to videos, "Links" to links).forEach { (label, items) ->
-            if (items.isNotEmpty()) {
-                SectionLabel(label)
-                Column {
-                    items.forEach { a ->
-                        NotesAttachmentRow(a, onClick = { runCatching { uri.openUri(a.url) } })
+        // On a wide panel the notes read on the left and the photos and links sit beside them.
+        val split = hasDetails && target.attachments.isNotEmpty()
+        TwoPane(
+            minWidth = if (split) 560.dp else Dp.Infinity,
+            startWeight = 1.2f,
+            endWeight = 0.8f,
+            start = {
+                if (hasDetails) {
+                    Well(Modifier.wideMaxWidth(680.dp)) { NotesMarkdown(target.details) }
+                }
+            },
+            end = {
+                listOf("Photos" to photos, "Videos" to videos, "Links" to links).forEach { (label, items) ->
+                    if (items.isNotEmpty()) {
+                        SectionLabel(label)
+                        Column {
+                            items.forEach { a ->
+                                NotesAttachmentRow(a, onClick = { runCatching { uri.openUri(a.url) } })
+                            }
+                        }
                     }
                 }
             }
-        }
+        )
     }
 }
 
@@ -125,67 +139,73 @@ fun NoteEditorScreen(targetId: String) {
         }
     ) {
         SheetHeader(title = "Notes", kicker = progressKicker(target, evaluator))
-        MellowField(
-            value = details,
-            onValueChange = { details = it },
-            placeholder = "Cues, reminders, anything worth keeping",
-            singleLine = false,
-            minLines = 6,
-            textStyle = MellowTheme.type.bodyLarge
-        )
-        Text(
-            "Use # for a heading, - for a list and **two stars** for bold.",
-            style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
-        )
+        // On a wide panel the note is written on the left and links are added on the right.
+        TwoPane(
+            start = {
+                MellowField(
+                    value = details,
+                    onValueChange = { details = it },
+                    placeholder = "Cues, reminders, anything worth keeping",
+                    singleLine = false,
+                    minLines = 6,
+                    textStyle = MellowTheme.type.bodyLarge
+                )
+                Text(
+                    "Use # for a heading, - for a list and **two stars** for bold.",
+                    style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
+                )
+            },
+            end = {
+                SectionLabel("Add a link")
+                MellowField(
+                    value = url,
+                    onValueChange = { url = it },
+                    placeholder = if (isPhoto) "Paste a link to a photo" else "Paste a link",
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
+                )
+                MellowField(value = caption, onValueChange = { caption = it }, placeholder = "What it is (optional)")
+                ChoiceChip("It is a photo", selected = isPhoto, onClick = { isPhoto = !isPhoto })
+                Text(
+                    "There is no photo upload yet. Paste a link to a photo and it is kept with the notes.",
+                    style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
+                )
+                val canAdd = notesCleanUrl(url) != null
+                SmallPillButton(
+                    "Add link",
+                    onClick = { addPending() },
+                    icon = MellowIcons.Plus,
+                    modifier = Modifier.alpha(if (canAdd) 1f else 0.45f)
+                )
 
-        SectionLabel("Add a link")
-        MellowField(
-            value = url,
-            onValueChange = { url = it },
-            placeholder = if (isPhoto) "Paste a link to a photo" else "Paste a link",
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
-        )
-        MellowField(value = caption, onValueChange = { caption = it }, placeholder = "What it is (optional)")
-        ChoiceChip("It is a photo", selected = isPhoto, onClick = { isPhoto = !isPhoto })
-        Text(
-            "There is no photo upload yet. Paste a link to a photo and it is kept with the notes.",
-            style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
-        )
-        val canAdd = notesCleanUrl(url) != null
-        SmallPillButton(
-            "Add link",
-            onClick = { addPending() },
-            icon = MellowIcons.Plus,
-            modifier = Modifier.alpha(if (canAdd) 1f else 0.45f)
-        )
-
-        if (attachments.isNotEmpty()) {
-            SectionLabel("Saved with this task")
-            Column {
-                attachments.toList().forEach { a ->
-                    val armed = armedRemoval == a.id
-                    ListRow(
-                        title = notesTitle(a),
-                        subtitle = if (armed) "Tap remove again to take it off" else notesSubtitle(a),
-                        trailing = {
-                            if (armed) {
-                                TextLink("Remove", onClick = {
-                                    attachments.removeAll { it.id == a.id }
-                                    armedRemoval = null
-                                }, color = MellowColors.AmberText)
-                            } else {
-                                CircleAction(
-                                    icon = MellowIcons.Trash,
-                                    style = CircleStyle.Plain,
-                                    contentDescription = "Remove",
-                                    onClick = { armedRemoval = a.id }
-                                )
-                            }
+                if (attachments.isNotEmpty()) {
+                    SectionLabel("Saved with this task")
+                    Column {
+                        attachments.toList().forEach { a ->
+                            val armed = armedRemoval == a.id
+                            ListRow(
+                                title = notesTitle(a),
+                                subtitle = if (armed) "Tap remove again to take it off" else notesSubtitle(a),
+                                trailing = {
+                                    if (armed) {
+                                        TextLink("Remove", onClick = {
+                                            attachments.removeAll { it.id == a.id }
+                                            armedRemoval = null
+                                        }, color = MellowColors.AmberText)
+                                    } else {
+                                        CircleAction(
+                                            icon = MellowIcons.Trash,
+                                            style = CircleStyle.Plain,
+                                            contentDescription = "Remove",
+                                            onClick = { armedRemoval = a.id }
+                                        )
+                                    }
+                                }
+                            )
                         }
-                    )
+                    }
                 }
             }
-        }
+        )
     }
 }
 

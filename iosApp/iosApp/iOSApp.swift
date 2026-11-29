@@ -9,7 +9,8 @@ struct iOSApp: App {
         IosServices.shared.register(services: SwiftFirebaseAiBridge())
     }
 
-    var body: some Scene {
+    // Qualified because the shared Kotlin framework also exports a type called Scene.
+    var body: some SwiftUI.Scene {
         WindowGroup {
             ContentView()
         }

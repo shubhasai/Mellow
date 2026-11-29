@@ -86,8 +86,14 @@ class ActionExecutor(private val store: LocalStore) {
 
     // ---------------------------------------------------------------- plan
 
-    fun plan(actions: List<AiActionDto>, ctx: ExecContext): ActionPlan {
+    /**
+     * [draft] holds targets from a plan that was proposed but not added yet. They are treated
+     * as if they existed, so a follow-up can add to, change or remove parts of that plan; every
+     * action planned this way waits for the user like the draft itself.
+     */
+    fun plan(actions: List<AiActionDto>, ctx: ExecContext, draft: List<Target> = emptyList()): ActionPlan {
         val work = Work(store)
+        draft.forEach { work.targets[it.id] = it }
         val planned = ArrayList<PlannedAction>()
         val rejected = ArrayList<RejectedAction>()
         val draftRefsUsed = ArrayList<List<String>>()
@@ -112,6 +118,11 @@ class ActionExecutor(private val store: LocalStore) {
         for (i in planned.indices) {
             val needed = draftRefsUsed[i].mapNotNull { work.draftCreatedBy[it] }.filter { it != i }.maxOfOrNull { planned[it].tier }
             if (needed != null && needed > planned[i].tier) planned[i] = planned[i].copy(tier = needed)
+        }
+
+        // Changes to a plan that is not saved yet cannot land before the plan does.
+        if (draft.isNotEmpty()) {
+            for (i in planned.indices) if (planned[i].tier == RiskTier.AUTO) planned[i] = planned[i].copy(tier = RiskTier.PREVIEW)
         }
 
         return ActionPlan(
@@ -368,6 +379,27 @@ class ActionExecutor(private val store: LocalStore) {
         )
         val scope = if (parts.isEmpty()) "" else " and its ${parts.joinToString(" and ")}"
         return PlannedAction(a, RiskTier.CONFIRM, "Delete ${target.title}$scope", targetWrites = targets, logWrites = logs)
+    }
+
+    /**
+     * Folds the changes from a follow-up into the draft they were made against, giving one
+     * list to confirm: draft parts keep their place, changed parts carry their new values,
+     * and parts removed from the draft simply disappear instead of being written as deleted.
+     */
+    fun mergeDraft(draft: List<PlannedAction>, changes: List<PlannedAction>): List<PlannedAction> {
+        val all = draft + changes
+        val finalTargets = LinkedHashMap<String, Target>()
+        all.forEach { action -> action.targetWrites.forEach { finalTargets[it.id] = it } }
+        // A draft part that ends up deleted never existed in the store: drop it entirely.
+        val gone = finalTargets.values.filter { it.isDeleted && store.rawTarget(it.id) == null }.map { it.id }.toSet()
+        val placed = HashSet<String>()
+        return all.mapNotNull { action ->
+            val writes = action.targetWrites.mapNotNull { write ->
+                if (write.id in gone || !placed.add(write.id)) null else finalTargets.getValue(write.id)
+            }
+            val logs = action.logWrites.filter { it.targetId !in gone }
+            if (writes.isEmpty() && logs.isEmpty()) null else action.copy(targetWrites = writes, logWrites = logs)
+        }
     }
 
     // ---------------------------------------------------------------- apply & undo

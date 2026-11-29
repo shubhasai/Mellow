@@ -99,13 +99,18 @@ internal fun MiloBubble(text: String, modifier: Modifier = Modifier, footer: (@C
 }
 
 @Composable
-internal fun Thinking(deep: Boolean) {
+internal fun Thinking(deep: Boolean, changing: Boolean = false) {
     val pulse = rememberInfiniteTransition()
     val a by pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse))
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         MiloFace(Modifier.alpha(a), size = 28.dp)
         Text(
-            if (deep) "Milo is building your plan…" else "Milo is thinking…",
+            when {
+                changing -> "Milo is changing the plan…"
+                // The deep planner is slow; say so, so a long wait does not look stuck.
+                deep -> "Milo is building your plan. This can take a minute or two."
+                else -> "Milo is thinking…"
+            },
             style = MellowTheme.type.body.copy(color = MellowColors.Muted)
         )
     }
@@ -145,7 +150,7 @@ internal fun EntryView(entry: MiloEntry, actions: EntryActions) {
         val turn = entry.turn
         when {
             entry.failed != null -> MiloBubble(entry.failed!!)
-            turn == null -> Thinking(entry.deep)
+            turn == null -> Thinking(entry.deep, changing = entry.revises != null)
             turn.blocked != null -> BlockedView(entry, turn.blocked!!, turn, actions)
             else -> TurnView(entry, turn, actions)
         }

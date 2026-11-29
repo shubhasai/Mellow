@@ -38,7 +38,47 @@ data class StoreSnapshot(
     /** Whether readings from the health connector may be uploaded. Off unless the user opts in. */
     val syncHealthData: Boolean = false,
     /** Local only; never sent to the server. */
-    val undoJournal: List<UndoBatch> = emptyList()
+    val undoJournal: List<UndoBatch> = emptyList(),
+    /** Conversations with Milo. Local only; never sent to the server. */
+    val chatHistory: List<ChatRecord> = emptyList()
+)
+
+/** What became of a turn's changes or proposal. */
+@Serializable
+enum class ChatOutcome {
+    /** Nothing to follow up: a plain answer, or changes that were applied and kept. */
+    NONE,
+
+    /** Milo proposed something and it is still waiting (or the app closed before an answer). */
+    PROPOSED,
+    ADDED,
+    DISMISSED,
+
+    /** The applied changes were undone. */
+    UNDONE
+}
+
+/**
+ * One exchange with Milo, kept on this device so a conversation can be read again later.
+ * It records what was said and what happened in words; it cannot be replayed.
+ */
+@Serializable
+data class ChatRecord(
+    val id: String,
+    /** "global", or "target:<id>" for a chat opened on one task. */
+    val thread: String,
+    val at: Instant,
+    val message: String,
+    val reply: String,
+    /** Summaries of what Milo changed straight away. */
+    val changes: List<String> = emptyList(),
+    val undoBatchId: String? = null,
+    /** Summaries of what Milo proposed and asked to confirm. */
+    val proposed: List<String> = emptyList(),
+    val outcome: ChatOutcome = ChatOutcome.NONE,
+    /** Where it ran, e.g. "On-device · Apple Intelligence" or "Cloud · deep". */
+    val model: String? = null,
+    val deep: Boolean = false
 )
 
 @Serializable
@@ -73,6 +113,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private var accountId: String = ""
     private var healthUploadAllowed = false
     private val undoJournal = ArrayList<UndoBatch>()
+    private val chatHistory = ArrayList<ChatRecord>()
     private var cachedEvaluator: TargetEvaluator? = null
 
     init {
@@ -89,6 +130,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
                 accountId = snapshot.accountId
                 healthUploadAllowed = snapshot.syncHealthData
                 undoJournal += snapshot.undoJournal
+                chatHistory += snapshot.chatHistory
             }
         }
     }
@@ -270,6 +312,34 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         if (undoJournal.removeAll { it.id == id }) changed()
     }
 
+    // ---------------------------------------------------------------- Milo's history (local only)
+
+    /** Exchanges with Milo, oldest first. [thread] null returns every thread. */
+    fun chatHistory(thread: String? = null): List<ChatRecord> =
+        if (thread == null) chatHistory.toList() else chatHistory.filter { it.thread == thread }
+
+    /** Adds an exchange, then drops what is older than [CHAT_KEEP_DAYS] or beyond [MAX_CHAT_RECORDS]. */
+    fun recordChat(record: ChatRecord) {
+        chatHistory += record
+        val oldest = record.at.minus(kotlin.time.Duration.parse("${CHAT_KEEP_DAYS}d"))
+        chatHistory.removeAll { it.at < oldest }
+        while (chatHistory.size > MAX_CHAT_RECORDS) chatHistory.removeAt(0)
+        changed()
+    }
+
+    fun setChatOutcome(id: String, outcome: ChatOutcome) {
+        val index = chatHistory.indexOfFirst { it.id == id }
+        if (index < 0 || chatHistory[index].outcome == outcome) return
+        chatHistory[index] = chatHistory[index].copy(outcome = outcome)
+        changed()
+    }
+
+    /** Forgets one thread, or everything when [thread] is null. */
+    fun clearChatHistory(thread: String? = null) {
+        val removed = if (thread == null) chatHistory.isNotEmpty().also { chatHistory.clear() } else chatHistory.removeAll { it.thread == thread }
+        if (removed) changed()
+    }
+
     // ---------------------------------------------------------------- sync
 
     /** A random id for this install, created on first use and kept across restarts and resets. */
@@ -315,6 +385,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         pendingLogIds.clear()
         cursor = 0
         undoJournal.clear()
+        // The conversations belonged to the account that is leaving this device.
+        chatHistory.clear()
         changed()
     }
 
@@ -374,11 +446,14 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         deviceId = storedDeviceId,
         accountId = accountId,
         syncHealthData = syncHealthData,
-        undoJournal = undoJournal.toList()
+        undoJournal = undoJournal.toList(),
+        chatHistory = chatHistory.toList()
     )
 
     companion object {
         const val MAX_UNDO_BATCHES = 20
+        const val MAX_CHAT_RECORDS = 200
+        const val CHAT_KEEP_DAYS = 90
     }
 
     private fun changed() {

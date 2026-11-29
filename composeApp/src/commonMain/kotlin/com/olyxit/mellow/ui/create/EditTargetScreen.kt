@@ -24,6 +24,8 @@ import com.olyxit.mellow.ui.components.Scene
 import com.olyxit.mellow.ui.components.SceneSheetScaffold
 import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SheetHeader
+import com.olyxit.mellow.ui.components.SideBySide
+import com.olyxit.mellow.ui.components.panelSplits
 import com.olyxit.mellow.ui.components.TextLink
 import com.olyxit.mellow.ui.components.sceneFor
 import com.olyxit.mellow.ui.nav.LocalNavigator
@@ -137,41 +139,55 @@ fun EditTargetScreen(targetId: String) {
             )
         }
 
-        SectionLabel("Name")
-        MellowField(title, { title = it }, placeholder = "Name")
+        val name: @Composable () -> Unit = {
+            SectionLabel("Name")
+            MellowField(title, { title = it }, placeholder = "Name")
 
-        if (!isChecklist) {
-            SectionLabel(kindOf(target.trackingMode).numberQuestion)
-            NumberUnitFields(numberText, { numberText = it }, unit, { unit = it })
+            if (!isChecklist) {
+                SectionLabel(kindOf(target.trackingMode).numberQuestion)
+                NumberUnitFields(numberText, { numberText = it }, unit, { unit = it })
+            }
+        }
+        val often: @Composable () -> Unit = {
+            SectionLabel("How often")
+            ScheduleEditor(
+                draft = schedule,
+                onChange = { schedule = it },
+                today = today,
+                ticked = isChecklist,
+                inheritLabel = parent?.let { "Same days as ${it.title}" },
+                showStart = false
+            )
+            Text(
+                "A new goal or schedule counts from now on.",
+                style = MellowTheme.type.body.copy(color = MellowColors.Muted)
+            )
+        }
+        val parts: @Composable () -> Unit = {
+            // Any task can take parts, at any depth.
+            run {
+                SectionLabel("Parts")
+                Column {
+                    children.forEach { c ->
+                        ListRow(
+                            title = c.title,
+                            subtitle = childSubtitle(c, evaluator.childrenOf(c.id).size, today),
+                            onClick = { nav.push(Route.EditTarget(c.id)) },
+                            trailing = { CircleAction(icon = MellowIcons.ChevronRight, style = CircleStyle.Plain) }
+                        )
+                    }
+                }
+                AddRow(if (children.isEmpty()) "Add a part…" else "Add another…") { nav.push(Route.Create(parentId = target.id)) }
+            }
         }
 
-        SectionLabel("How often")
-        ScheduleEditor(
-            draft = schedule,
-            onChange = { schedule = it },
-            today = today,
-            ticked = isChecklist,
-            inheritLabel = parent?.let { "Same days as ${it.title}" },
-            showStart = false
-        )
-        Text(
-            "A new goal or schedule counts from now on.",
-            style = MellowTheme.type.body.copy(color = MellowColors.Muted)
-        )
-
-        if (children.isNotEmpty() || target.parentId == null || parent?.parentId == null) {
-            SectionLabel("Parts")
-            Column {
-                children.forEach { c ->
-                    ListRow(
-                        title = c.title,
-                        subtitle = childSubtitle(c, evaluator.childrenOf(c.id).size, today),
-                        onClick = { nav.push(Route.EditTarget(c.id)) },
-                        trailing = { CircleAction(icon = MellowIcons.ChevronRight, style = CircleStyle.Plain) }
-                    )
-                }
-            }
-            AddRow(if (children.isEmpty()) "Add a part…" else "Add another…") { nav.push(Route.Create(parentId = target.id)) }
+        if (panelSplits()) {
+            // Wide panel: name, goal and parts on the left, the schedule on the right.
+            SideBySide(start = { name(); parts() }, end = { often() })
+        } else {
+            name()
+            often()
+            parts()
         }
 
         ProblemList(problems)

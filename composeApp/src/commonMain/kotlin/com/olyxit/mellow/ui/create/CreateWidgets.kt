@@ -18,6 +18,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -30,10 +31,13 @@ import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.ui.clockLabel
 import com.olyxit.mellow.ui.components.ChoiceChip
 import com.olyxit.mellow.ui.components.CircleAction
+import com.olyxit.mellow.ui.components.MellowDatePickerDialog
 import com.olyxit.mellow.ui.components.MellowField
+import com.olyxit.mellow.ui.components.MellowTimePickerDialog
 import com.olyxit.mellow.ui.components.MellowIcons
 import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SmallPillButton
+import com.olyxit.mellow.ui.components.TwoPane
 import com.olyxit.mellow.ui.components.quietClickable
 import com.olyxit.mellow.ui.plusDays
 import com.olyxit.mellow.ui.relativeDay
@@ -134,16 +138,18 @@ fun DateChooser(
     optional: Boolean,
     min: LocalDate? = null
 ) {
+    var picking by remember { mutableStateOf(false) }
+    if (picking) {
+        MellowDatePickerDialog(
+            initial = date ?: maxOf(today, min ?: today),
+            onPick = onChange,
+            onDismiss = { picking = false },
+            min = min
+        )
+    }
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         LabeledRow(label, date?.let { relativeDay(it, today) } ?: "None") {
-            if (date != null) {
-                Stepper(
-                    value = "",
-                    onMinus = { onChange(date.plusDays(-1)) },
-                    onPlus = { onChange(date.plusDays(1)) },
-                    minusEnabled = min == null || date > min
-                )
-            }
+            SmallPillButton("Pick a date", { picking = true }, icon = MellowIcons.Calendar, filled = false)
         }
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             val base = maxOf(today, min ?: today)
@@ -158,12 +164,16 @@ fun DateChooser(
     }
 }
 
-/** Reminder chips with a small hour / minute chooser to add one. */
+/** Reminder chips, and a clock to add one. */
 @Composable
 fun ReminderEditor(times: List<String>, onChange: (List<String>) -> Unit) {
-    var hour by remember { mutableIntStateOf(8) }
-    var minute by remember { mutableIntStateOf(0) }
-    val hhmm = "${hour.toString().padStart(2, '0')}:${minute.toString().padStart(2, '0')}"
+    var picking by remember { mutableStateOf(false) }
+    if (picking) {
+        MellowTimePickerDialog(
+            onPick = { picked -> if (picked !in times) onChange(times + picked) },
+            onDismiss = { picking = false }
+        )
+    }
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel("Reminders")
         if (times.isEmpty()) {
@@ -175,21 +185,7 @@ fun ReminderEditor(times: List<String>, onChange: (List<String>) -> Unit) {
                 }
             }
         }
-        Row(
-            Modifier.fillMaxWidth().clip(CircleShape).background(MellowColors.SageWash).padding(horizontal = 12.dp, vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Text(clockLabel(hhmm), style = MellowTheme.type.link.copy(color = MellowColors.Ink), modifier = Modifier.weight(1f))
-            Stepper("h", { hour = (hour + 23) % 24 }, { hour = (hour + 1) % 24 })
-            Stepper("m", { minute = (minute + 45) % 60 }, { minute = (minute + 15) % 60 })
-        }
-        SmallPillButton(
-            "Add ${clockLabel(hhmm)}",
-            { if (hhmm !in times) onChange(times + hhmm) },
-            icon = MellowIcons.Plus,
-            filled = false
-        )
+        SmallPillButton("Add a reminder", { picking = true }, icon = MellowIcons.Clock, filled = false)
     }
 }
 
@@ -213,62 +209,68 @@ fun ScheduleEditor(
         if (inheritLabel != null) add(Often.INHERIT)
         addAll(listOf(Often.ONCE, Often.DAILY, Often.WEEKLY, Often.MONTHLY, Often.EVERY_N))
     }
-    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        options.forEach { o ->
-            val text = if (o == Often.INHERIT) inheritLabel!! else o.label
-            ChoiceChip(text, draft.often == o, { onChange(draft.copy(often = o)) })
-        }
-    }
+    // On a wide panel: how often on the left, the dates and reminders on the right.
+    TwoPane(
+        start = {
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                options.forEach { o ->
+                    val text = if (o == Often.INHERIT) inheritLabel!! else o.label
+                    ChoiceChip(text, draft.often == o, { onChange(draft.copy(often = o)) })
+                }
+            }
 
-    when (draft.often) {
-        Often.INHERIT -> Text(
-            "It is due whenever its plan is due.",
-            style = MellowTheme.type.body.copy(color = MellowColors.Muted)
-        )
-        Often.ONCE -> DateChooser("Deadline", draft.end, today, { onChange(draft.copy(end = it)) }, optional = true, min = draft.start)
-        Often.DAILY -> {
-            SectionLabel("Only on some days?")
-            WeekdayChips(draft.weekDays, { onChange(draft.copy(weekDays = it)) }, anyLabel = "Every day")
-        }
-        Often.WEEKLY -> {
-            SectionLabel("On which days?")
-            WeekdayChips(draft.weekDays, { onChange(draft.copy(weekDays = it)) })
-            if (draft.weekDays.isEmpty() && ticked) {
-                LabeledRow("Times a week") {
-                    Stepper(draft.times.toString(), { onChange(draft.copy(times = draft.times - 1)) }, { onChange(draft.copy(times = draft.times + 1)) },
-                        minusEnabled = draft.times > 1, plusEnabled = draft.times < 7)
+            when (draft.often) {
+                Often.INHERIT -> Text(
+                    "It is due whenever its plan is due.",
+                    style = MellowTheme.type.body.copy(color = MellowColors.Muted)
+                )
+                Often.ONCE -> DateChooser("Deadline", draft.end, today, { onChange(draft.copy(end = it)) }, optional = true, min = draft.start)
+                Often.DAILY -> {
+                    SectionLabel("Only on some days?")
+                    WeekdayChips(draft.weekDays, { onChange(draft.copy(weekDays = it)) }, anyLabel = "Every day")
+                }
+                Often.WEEKLY -> {
+                    SectionLabel("On which days?")
+                    WeekdayChips(draft.weekDays, { onChange(draft.copy(weekDays = it)) })
+                    if (draft.weekDays.isEmpty() && ticked) {
+                        LabeledRow("Times a week") {
+                            Stepper(draft.times.toString(), { onChange(draft.copy(times = draft.times - 1)) }, { onChange(draft.copy(times = draft.times + 1)) },
+                                minusEnabled = draft.times > 1, plusEnabled = draft.times < 7)
+                        }
+                    }
+                }
+                Often.MONTHLY -> {
+                    SectionLabel("On which days of the month?")
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ChoiceChip("Any days", draft.monthDays.isEmpty(), { onChange(draft.copy(monthDays = emptySet())) })
+                        (1..31).forEach { d ->
+                            val on = d in draft.monthDays
+                            ChoiceChip(d.toString(), on, { onChange(draft.copy(monthDays = if (on) draft.monthDays - d else draft.monthDays + d)) })
+                        }
+                    }
+                    if (draft.monthDays.isEmpty() && ticked) {
+                        LabeledRow("Times a month") {
+                            Stepper(draft.times.toString(), { onChange(draft.copy(times = draft.times - 1)) }, { onChange(draft.copy(times = draft.times + 1)) },
+                                minusEnabled = draft.times > 1, plusEnabled = draft.times < 31)
+                        }
+                    }
+                }
+                Often.EVERY_N -> LabeledRow("Every", "${draft.interval} days") {
+                    Stepper(draft.interval.toString(), { onChange(draft.copy(interval = draft.interval - 1)) }, { onChange(draft.copy(interval = draft.interval + 1)) },
+                        minusEnabled = draft.interval > 1, plusEnabled = draft.interval < 365)
                 }
             }
-        }
-        Often.MONTHLY -> {
-            SectionLabel("On which days of the month?")
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                ChoiceChip("Any days", draft.monthDays.isEmpty(), { onChange(draft.copy(monthDays = emptySet())) })
-                (1..31).forEach { d ->
-                    val on = d in draft.monthDays
-                    ChoiceChip(d.toString(), on, { onChange(draft.copy(monthDays = if (on) draft.monthDays - d else draft.monthDays + d)) })
+        },
+        end = {
+            if (draft.often != Often.INHERIT) {
+                if (showStart) DateChooser("Starts", draft.start, today, { d -> d?.let { onChange(draft.copy(start = it)) } }, optional = false)
+                if (draft.often != Often.ONCE) {
+                    DateChooser("Ends", draft.end, today, { onChange(draft.copy(end = it)) }, optional = true, min = draft.start)
                 }
             }
-            if (draft.monthDays.isEmpty() && ticked) {
-                LabeledRow("Times a month") {
-                    Stepper(draft.times.toString(), { onChange(draft.copy(times = draft.times - 1)) }, { onChange(draft.copy(times = draft.times + 1)) },
-                        minusEnabled = draft.times > 1, plusEnabled = draft.times < 31)
-                }
-            }
+            ReminderEditor(draft.reminders) { onChange(draft.copy(reminders = it)) }
         }
-        Often.EVERY_N -> LabeledRow("Every", "${draft.interval} days") {
-            Stepper(draft.interval.toString(), { onChange(draft.copy(interval = draft.interval - 1)) }, { onChange(draft.copy(interval = draft.interval + 1)) },
-                minusEnabled = draft.interval > 1, plusEnabled = draft.interval < 365)
-        }
-    }
-
-    if (draft.often != Often.INHERIT) {
-        if (showStart) DateChooser("Starts", draft.start, today, { d -> d?.let { onChange(draft.copy(start = it)) } }, optional = false)
-        if (draft.often != Often.ONCE) {
-            DateChooser("Ends", draft.end, today, { onChange(draft.copy(end = it)) }, optional = true, min = draft.start)
-        }
-    }
-    ReminderEditor(draft.reminders) { onChange(draft.copy(reminders = it)) }
+    )
 }
 
 /** Validation messages, calm: amber wash, no red. */

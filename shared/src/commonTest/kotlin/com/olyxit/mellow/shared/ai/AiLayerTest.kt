@@ -536,4 +536,113 @@ class AiLayerTest {
         assertEquals(listOf(Metric("reps", 12.0)), parsed.response.actions[0].metrics)
         assertEquals(listOf(Metric("weight_kg", 40.0), Metric("reps", 12.0)), parsed.response.actions[1].metrics)
     }
+
+    @Test
+    fun milo_changingADraftPlan_keepsItsSubPartsAndAddsTheNewOne() = runTest {
+        val store = seededStore()
+        var call = 0
+        val bridge = FakeBridge { request ->
+            call++
+            if (call == 1) {
+                InferenceResult(
+                    """{"reply":"Here is a plan.","actions":[
+                    {"type":"CREATE_TARGET","draft":{"ref":"n1","title":"Home Reset","recurrenceType":"WEEKLY"}},
+                    {"type":"CREATE_TARGET","draft":{"ref":"n2","parentRef":"n1","title":"Kitchen","recurrenceType":"INHERIT"}},
+                    {"type":"CREATE_TARGET","draft":{"ref":"n3","parentRef":"n2","title":"Wipe counters","recurrenceType":"INHERIT"}},
+                    {"type":"CREATE_TARGET","draft":{"ref":"n4","parentRef":"n1","title":"Bathroom","recurrenceType":"INHERIT"}},
+                    {"type":"CREATE_TARGET","draft":{"ref":"n5","parentRef":"n4","title":"Scrub sink","recurrenceType":"INHERIT"}}]}""",
+                    InferenceSource.IN_CLOUD
+                )
+            } else {
+                // The follow-up sees the draft tree and its aliases, and is told to return only changes.
+                assertTrue("Draft plan, not saved yet" in request.prompt)
+                assertTrue("wipe_counters | Wipe counters (in Kitchen)" in request.prompt)
+                assertTrue("Return ONLY the changes" in request.prompt)
+                InferenceResult(
+                    """{"reply":"Added Laundry.","actions":[
+                    {"type":"CREATE_TARGET","draft":{"ref":"n1","parentRef":"home_reset","title":"Laundry","recurrenceType":"INHERIT"}},
+                    {"type":"DELETE_TARGET","ref":"scrub_sink"}]}""",
+                    InferenceSource.IN_CLOUD
+                )
+            }
+        }
+        val milo = Milo(store, bridge, Platform.WEB, now = { now }, timeZone = UTC)
+        milo.consent = CloudConsent.ALWAYS
+
+        val first = milo.send("Build me a home cleaning plan", deep = true)
+        assertEquals(5, first.pending.size)
+        val before = store.targets().size
+
+        val second = milo.send("Add laundry and drop the sink scrubbing", deep = true, revising = first.pending)
+        assertTrue(second.applied.isEmpty())
+        assertEquals(before, store.targets().size)
+        // The first build used the deep planner; the change went to the fast model.
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite"), bridge.requests.map { it.cloudModel })
+        val titles = second.pending.flatMap { it.targetWrites }.map { it.title }
+        assertEquals(listOf("Home Reset", "Kitchen", "Wipe counters", "Bathroom", "Laundry"), titles)
+
+        // Confirming the revised plan writes exactly that tree, with the sub-part still in place.
+        assertNotNull(milo.confirm(second.pending))
+        val root = store.targets().single { it.title == "Home Reset" }
+        assertEquals(listOf("Kitchen", "Bathroom", "Laundry"), store.childrenOf(root.id).map { it.title })
+        val kitchen = store.targets().single { it.title == "Kitchen" }
+        assertEquals(listOf("Wipe counters"), store.childrenOf(kitchen.id).map { it.title })
+        assertTrue(store.targets().none { it.title == "Scrub sink" })
+        assertEquals(before + 5, store.targets().size)
+    }
+
+    @Test
+    fun milo_addsASubtaskUnderAPartThatIsNotDueToday() = runTest {
+        val store = seededStore()
+        // "Sliding Window" is a later phase of the DSA plan: not due today, two levels down is fine.
+        val bridge = FakeBridge { request ->
+            assertTrue("sliding_window | Sliding Window (in DSA Interview Plan)" in request.prompt)
+            InferenceResult(
+                """{"mentions":["add a subtask"],"actions":[
+                {"type":"CREATE_TARGET","draft":{"ref":"n1","parentRef":"sliding_window","title":"Longest Substring","recurrenceType":"INHERIT"}},
+                {"type":"CREATE_TARGET","draft":{"ref":"n2","parentRef":"n1","title":"Brute force first","recurrenceType":"INHERIT"}}],"reply":"Added."}""",
+                InferenceSource.ON_DEVICE
+            )
+        }
+        val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
+        val turn = milo.send("Add a subtask Longest Substring under Sliding Window, with a step Brute force first")
+        assertTrue(turn.rejected.isEmpty())
+        assertNotNull(milo.confirm(turn.pending))
+        val added = store.targets().single { it.title == "Longest Substring" }
+        assertEquals("seed-dsa-sliding-window", added.parentId)
+        assertEquals(listOf("Brute force first"), store.childrenOf(added.id).map { it.title })
+    }
+
+    @Test
+    fun milo_keepsItsConversationsOnTheDevice_andNeverSyncsThem() = runTest {
+        val storage = InMemorySnapshotStorage()
+        val store = seededStore(storage)
+        val bridge = FakeBridge { InferenceResult("""{"mentions":[],"actions":[],"reply":"You are on track."}""", InferenceSource.ON_DEVICE) }
+        val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
+
+        val turn = milo.send("How is my week?")
+        val kept = store.chatHistory("global").single()
+        assertEquals(turn.historyId, kept.id)
+        assertEquals("How is my week?", kept.message)
+        assertEquals("You are on track.", kept.reply)
+        assertEquals("On-device · Apple Intelligence", kept.model)
+
+        // It survives a restart, and a new Milo picks the earlier exchange up as context.
+        val reopened = LocalStore(storage)
+        assertEquals(1, reopened.chatHistory().size)
+        val second = FakeBridge { request ->
+            assertTrue("The user said \"How is my week?\"" in request.prompt)
+            InferenceResult("""{"mentions":[],"actions":[],"reply":"Still on track."}""", InferenceSource.ON_DEVICE)
+        }
+        Milo(reopened, second, Platform.IOS, now = { now }, timeZone = UTC).send("And now?")
+        assertEquals(2, reopened.chatHistory("global").size)
+
+        // Nothing about it is in what gets uploaded, and signing out removes it.
+        val upload = reopened.pendingSync("device")
+        assertTrue(upload.targets.none { "How is my week" in it.toString() } && upload.logs.none { "How is my week" in it.toString() })
+        reopened.setChatOutcome(turn.historyId!!, com.olyxit.mellow.shared.store.ChatOutcome.UNDONE)
+        assertEquals(com.olyxit.mellow.shared.store.ChatOutcome.UNDONE, reopened.chatHistory().first().outcome)
+        reopened.clearForFreshPull()
+        assertTrue(reopened.chatHistory().isEmpty())
+    }
 }

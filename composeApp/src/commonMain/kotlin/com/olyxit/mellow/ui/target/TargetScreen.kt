@@ -34,6 +34,8 @@ import com.olyxit.mellow.ui.components.SceneSheetScaffold
 import com.olyxit.mellow.ui.components.SecondaryButton
 import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SheetHeader
+import com.olyxit.mellow.ui.components.SideBySide
+import com.olyxit.mellow.ui.components.panelSplits
 import com.olyxit.mellow.ui.components.TextLink
 import com.olyxit.mellow.ui.components.Well
 import com.olyxit.mellow.ui.components.quietClickable
@@ -88,7 +90,7 @@ fun TargetScreen(targetId: String) {
         null
     } else {
         when (kind) {
-            LeafKind.SETS -> "Add a set" to { nav.push(Route.LogEntry(targetId)) }
+            LeafKind.SETS -> "Add" to { nav.push(Route.LogEntry(targetId)) }
             LeafKind.LATEST -> {
                 val todays = logs.filter { it.localDate == today }.maxByOrNull { it.loggedAt }
                 if (todays != null) "Change today's" to { nav.push(Route.LogEntry(targetId, todays.id)) }
@@ -112,54 +114,72 @@ fun TargetScreen(targetId: String) {
             }
         }
     ) {
-        SheetHeader(title = copy.headline, kicker = chainOf(target, ev), subtitle = copy.summary)
-
-        if (children.isNotEmpty()) {
-            if (target.trackingMode == TrackingMode.STAY_UNDER) {
-                children.forEach { BudgetRow(it, ev, today) { nav.push(Route.Target(it.id)) } }
-            } else {
-                Column {
-                    children.forEach { child -> ChildRow(app, ev, child, today, enabled = !resting) { nav.push(Route.Target(child.id)) } }
+        val header: @Composable () -> Unit = {
+            SheetHeader(title = copy.headline, kicker = chainOf(target, ev), subtitle = copy.summary)
+        }
+        val hasBody = children.isNotEmpty() || (!resting && kind != null)
+        val body: @Composable () -> Unit = {
+            if (children.isNotEmpty()) {
+                if (target.trackingMode == TrackingMode.STAY_UNDER) {
+                    children.forEach { BudgetRow(it, ev, today) { nav.push(Route.Target(it.id)) } }
+                } else {
+                    Column {
+                        children.forEach { child -> ChildRow(app, ev, child, today, enabled = !resting) { nav.push(Route.Target(child.id)) } }
+                    }
+                }
+                if (target.status != TargetStatus.ARCHIVED) {
+                    TargetAddRow("Add a part…", onClick = { nav.push(Route.Create(parentId = targetId)) })
+                }
+            } else if (!resting && kind != null) {
+                if (kind != LeafKind.HEALTH && target.dataSource != DataSource.MANUAL) {
+                    Text(
+                        "Nothing has come from Health yet. You can add it by hand for now.",
+                        style = MellowTheme.type.body.copy(color = MellowColors.Muted)
+                    )
+                }
+                when (kind) {
+                    LeafKind.CHECK -> BigTick(app, ev, target, r, today)
+                    LeafKind.SLOTS -> SlotRows(app, target, r, today)
+                    LeafKind.SETS -> SetsBlock(app, target, today)
+                    LeafKind.HEALTH -> HealthNote()
+                    LeafKind.LATEST -> Entries(app, target, r, today, latestOnly = true)
+                    LeafKind.COUNTED -> Entries(app, target, r, today, latestOnly = false)
+                }
+                // Any task can be broken down further, however deep it already sits.
+                if (target.status != TargetStatus.ARCHIVED) {
+                    TargetAddRow("Add a part…", onClick = { nav.push(Route.Create(parentId = targetId)) })
                 }
             }
-            if (target.status != TargetStatus.ARCHIVED) {
-                TargetAddRow("Add a part…", onClick = { nav.push(Route.Create(parentId = targetId)) })
-            }
-        } else if (!resting && kind != null) {
-            if (kind != LeafKind.HEALTH && target.dataSource != DataSource.MANUAL) {
-                Text(
-                    "Nothing has come from Health yet. You can add it by hand for now.",
-                    style = MellowTheme.type.body.copy(color = MellowColors.Muted)
-                )
-            }
-            when (kind) {
-                LeafKind.CHECK -> BigTick(app, ev, target, r, today)
-                LeafKind.SLOTS -> SlotRows(app, target, r, today)
-                LeafKind.SETS -> SetsBlock(app, target, today)
-                LeafKind.HEALTH -> HealthNote()
-                LeafKind.LATEST -> Entries(app, target, r, today, latestOnly = true)
-                LeafKind.COUNTED -> Entries(app, target, r, today, latestOnly = false)
-            }
         }
-
-        if (target.details.isNotBlank()) {
-            Column(Modifier.fillMaxWidth().quietClickable { nav.push(Route.TargetNotes(targetId)) }) {
-                Well {
-                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Notes", style = MellowTheme.type.label)
-                        Text(notePreview(target.details), style = MellowTheme.type.body, maxLines = 3)
+        val notes: @Composable () -> Unit = {
+            if (target.details.isNotBlank()) {
+                Column(Modifier.fillMaxWidth().quietClickable { nav.push(Route.TargetNotes(targetId)) }) {
+                    Well {
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text("Notes", style = MellowTheme.type.label)
+                            // More room beside the parts on a wide panel: show more of the note.
+                            Text(notePreview(target.details), style = MellowTheme.type.body, maxLines = if (panelSplits()) 8 else 3)
+                        }
                     }
                 }
             }
         }
+
+        if (hasBody && panelSplits()) {
+            // Wide panel: what the task is and its note on the left, the parts or the way to
+            // log on the right.
+            SideBySide(start = { header(); notes() }, end = { body() }, startWeight = 0.9f, endWeight = 1.1f)
+        } else {
+            header()
+            body()
+            notes()
+        }
     }
 }
 
-private fun addLabel(t: Target): String = when {
-    t.trackingMode == TrackingMode.STAY_UNDER -> "Add spending"
-    t.unit.isBlank() || isCurrency(t.unit) -> "Add"
-    else -> "Add ${t.unit}"
-}
+/** One label for every kind of target: what gets added is clear from the screen it is on. */
+@Suppress("UNUSED_PARAMETER")
+private fun addLabel(t: Target): String = "Add"
 
 // ------------------------------------------------------------------ plans
 

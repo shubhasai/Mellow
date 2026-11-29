@@ -1,5 +1,6 @@
 package com.olyxit.mellow.ui.target
 
+import com.olyxit.mellow.ui.components.MellowDatePickerDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -36,6 +37,7 @@ import com.olyxit.mellow.ui.components.SceneSheetScaffold
 import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SheetHeader
 import com.olyxit.mellow.ui.components.TextLink
+import com.olyxit.mellow.ui.components.TwoPane
 import com.olyxit.mellow.ui.components.sceneFor
 import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.plusDays
@@ -108,8 +110,8 @@ private fun LogEntryForm(target: Target, existing: TargetLog?) {
 
     val saveLabel = when {
         existing != null -> "Save"
-        metricMode -> "Add set"
-        target.aggregation == Aggregation.LATEST -> "Save reading"
+        metricMode -> "Add"
+        target.aggregation == Aggregation.LATEST -> "Save"
         value == null || !valid -> "Add"
         money && value < 0 -> "Add refund of ${amount(-value, unit)}"
         else -> "Add ${amount(value, unit)}"
@@ -161,50 +163,58 @@ private fun LogEntryForm(target: Target, existing: TargetLog?) {
             )
         }
 
-        if (metricMode) {
-            Column {
-                metricKeys.forEach { key ->
-                    MetricStepper(
-                        label = metricLabel(key),
-                        text = metricTexts[key].orEmpty(),
-                        step = if (key == "weight_kg") 2.5 else 1.0,
-                        onChange = { metricTexts = metricTexts + (key to it) }
+        // On a wide panel the amount sits on the left and the day and note on the right.
+        TwoPane(
+            start = {
+                if (metricMode) {
+                    Column {
+                        metricKeys.forEach { key ->
+                            MetricStepper(
+                                label = metricLabel(key),
+                                text = metricTexts[key].orEmpty(),
+                                step = if (key == "weight_kg") 2.5 else 1.0,
+                                onChange = { metricTexts = metricTexts + (key to it) }
+                            )
+                        }
+                    }
+                } else {
+                    LogEntryNumberField(valueText, { valueText = it }, unit = unit, allowNegative = money)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        quickSteps(target).forEach { step ->
+                            val sign = if (step < 0) "−" else "+"
+                            val label = if (money) "$sign$unit${kotlin.math.abs(step).pretty()}" else "$sign${kotlin.math.abs(step).pretty()}"
+                            ChoiceChip(label, selected = false, onClick = { valueText = plain((parseAmount(valueText) ?: 0.0) + step) })
+                        }
+                        if (money) {
+                            val v = parseAmount(valueText)
+                            ChoiceChip("Refund", selected = v != null && v < 0, onClick = { if (v != null && v != 0.0) valueText = plain(-v) })
+                        }
+                    }
+                }
+            },
+            end = {
+                SectionLabel("Day")
+                var pickingDay by remember { mutableStateOf(false) }
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ChoiceChip("Today", selected = dayOffset == 0, onClick = { dayOffset = 0 })
+                    ChoiceChip("Yesterday", selected = dayOffset == -1, onClick = { dayOffset = -1 })
+                    ChoiceChip("Earlier", selected = dayOffset <= -2, onClick = { pickingDay = true })
+                }
+                if (pickingDay) {
+                    val today = app.today()
+                    MellowDatePickerDialog(
+                        initial = date,
+                        onPick = { picked -> dayOffset = today.daysUntil(picked).coerceAtMost(0) },
+                        onDismiss = { pickingDay = false },
+                        max = today
                     )
                 }
-            }
-        } else {
-            LogEntryNumberField(valueText, { valueText = it }, unit = unit, allowNegative = money)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                quickSteps(target).forEach { step ->
-                    val sign = if (step < 0) "−" else "+"
-                    val label = if (money) "$sign$unit${kotlin.math.abs(step).pretty()}" else "$sign${kotlin.math.abs(step).pretty()}"
-                    ChoiceChip(label, selected = false, onClick = { valueText = plain((parseAmount(valueText) ?: 0.0) + step) })
-                }
-                if (money) {
-                    val v = parseAmount(valueText)
-                    ChoiceChip("Refund", selected = v != null && v < 0, onClick = { if (v != null && v != 0.0) valueText = plain(-v) })
-                }
-            }
-        }
+                Text(longDate(date), style = MellowTheme.type.body.copy(color = MellowColors.Muted))
 
-        SectionLabel("Day")
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            ChoiceChip("Today", selected = dayOffset == 0, onClick = { dayOffset = 0 })
-            ChoiceChip("Yesterday", selected = dayOffset == -1, onClick = { dayOffset = -1 })
-            ChoiceChip("Earlier", selected = dayOffset <= -2, onClick = { if (dayOffset > -2) dayOffset = -2 })
-        }
-        if (dayOffset <= -2) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                CircleAction(icon = MellowIcons.Minus, size = 36.dp, contentDescription = "A day earlier", onClick = { dayOffset -= 1 })
-                Text(longDate(date), style = MellowTheme.type.rowTitle, textAlign = TextAlign.Center, modifier = Modifier.weight(1f))
-                CircleAction(icon = MellowIcons.Plus, size = 36.dp, contentDescription = "A day later", onClick = { dayOffset = (dayOffset + 1).coerceAtMost(0) })
+                SectionLabel("Note")
+                MellowField(note, { note = it }, placeholder = "Optional", singleLine = false, minLines = 2)
             }
-        } else {
-            Text(longDate(date), style = MellowTheme.type.body.copy(color = MellowColors.Muted))
-        }
-
-        SectionLabel("Note")
-        MellowField(note, { note = it }, placeholder = "Optional", singleLine = false, minLines = 2)
+        )
     }
 }
 
@@ -239,17 +249,26 @@ private fun MetricStepper(label: String, text: String, step: Double, onChange: (
     }
 }
 
-/** Quick-step chips suited to the unit. */
+/**
+ * Quick-step chips sized from the target's own goal, not from what its unit is called: a goal
+ * of 8 offers +1 +2 +3, a goal of 10,000 offers +500 +1,000 +2,500 +5,000.
+ */
 private fun quickSteps(t: Target): List<Double> {
-    val u = t.unit.lowercase()
-    return when {
-        t.aggregation == Aggregation.LATEST -> listOf(-1.0, -0.1, 0.1, 1.0)
-        isCurrency(t.unit) -> listOf(5.0, 10.0, 20.0, 50.0)
-        "step" in u -> listOf(500.0, 1000.0, 2000.0, 5000.0)
-        u == "hrs" || u == "hours" || u == "h" || u == "hr" -> listOf(0.5, 1.0)
-        u.startsWith("min") -> listOf(5.0, 10.0, 15.0, 30.0)
-        u == "km" || u == "mi" || u == "miles" -> listOf(0.5, 1.0, 5.0)
-        u == "ml" -> listOf(100.0, 250.0, 500.0)
-        else -> listOf(1.0, 2.0, 3.0)
+    if (t.aggregation == Aggregation.LATEST) return listOf(-1.0, -0.1, 0.1, 1.0)
+    val goal = t.targetValue ?: t.overallTargetValue ?: return listOf(1.0, 2.0, 3.0)
+    if (goal <= 20.0) return listOf(1.0, 2.0, 3.0)
+    // Round each share of the goal to a tidy 1 / 2.5 / 5 x 10^n number.
+    fun tidy(x: Double): Double {
+        var unit = 1.0
+        while (unit * 10 <= x) unit *= 10
+        while (unit > x) unit /= 10
+        val lead = x / unit
+        return unit * when {
+            lead < 1.75 -> 1.0
+            lead < 3.75 -> 2.5
+            lead < 7.5 -> 5.0
+            else -> 10.0
+        }
     }
+    return listOf(0.05, 0.1, 0.25, 0.5).map { tidy(goal * it) }.distinct()
 }

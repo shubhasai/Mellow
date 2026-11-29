@@ -1,5 +1,9 @@
 package com.olyxit.mellow.ui.home
 
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.getValue
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -25,6 +29,9 @@ import com.olyxit.mellow.ui.components.MellowIcons
 import com.olyxit.mellow.ui.components.Scene
 import com.olyxit.mellow.ui.components.SceneSheetScaffold
 import com.olyxit.mellow.ui.components.SectionLabel
+import com.olyxit.mellow.ui.components.SideBySide
+import com.olyxit.mellow.ui.components.balancedHalves
+import com.olyxit.mellow.ui.components.panelSplits
 import com.olyxit.mellow.ui.components.SmallPillButton
 import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.nav.Route
@@ -33,7 +40,7 @@ import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
 import kotlinx.datetime.LocalDate
 
-private data class TaskRow(val target: Target, val depth: Int)
+private data class TaskRow(val target: Target, val depth: Int, val parts: Int = 0)
 
 /** Every target, grouped by Active / Paused / Archived; plans list their parts under them. */
 @Composable
@@ -46,11 +53,14 @@ fun TasksScreen() {
     val ids = all.map { it.id }.toSet()
 
     // Depth-first, top-level targets first in sort order, each followed by its parts.
+    // Parts stay folded away until their parent is opened with its arrow.
+    var expanded by remember { mutableStateOf(setOf<String>()) }
     val ordered = ArrayList<TaskRow>()
     fun walk(t: Target, depth: Int) {
         if (depth > 12) return
-        ordered += TaskRow(t, depth)
-        all.filter { it.parentId == t.id }.forEach { walk(it, depth + 1) }
+        val kids = all.filter { it.parentId == t.id }
+        ordered += TaskRow(t, depth, kids.size)
+        if (t.id in expanded) kids.forEach { walk(it, depth + 1) }
     }
     all.filter { it.parentId == null || it.parentId !in ids }.forEach { walk(it, 0) }
 
@@ -68,7 +78,8 @@ fun TasksScreen() {
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
             Column(Modifier.weight(1f)) {
-                Text(if (all.size == 1) "1 target" else "${all.size} targets", style = MellowTheme.type.label)
+                val top = all.count { it.parentId == null || it.parentId !in ids }
+                Text(if (top == 1) "1 target" else "$top targets", style = MellowTheme.type.label)
                 Text("Tasks", style = MellowTheme.type.headline)
             }
             SmallPillButton("New", onClick = { nav.push(Route.Create()) }, icon = MellowIcons.Plus, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
@@ -78,22 +89,56 @@ fun TasksScreen() {
             Text("Nothing here yet. Add a target, or tell Milo what you want to keep up with.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
         }
 
-        Column {
-            groups.forEach { (label, rows) ->
-                SectionLabel(label)
-                // Indent relative to the shallowest row in the group, so a paused part is not pushed right.
-                val base = rows.minOf { it.depth }
-                rows.forEach { row ->
-                    val indent = (row.depth - base).coerceIn(0, 2)
-                    ListRow(
-                        title = row.target.title,
-                        subtitle = stateLine(row.target, evaluator, today),
-                        titleStyle = if (indent > 0) MellowTheme.type.body.copy(color = MellowColors.Ink) else MellowTheme.type.rowTitle,
-                        onClick = { nav.push(Route.Target(row.target.id)) },
-                        leading = if (indent > 0) ({ Spacer(Modifier.width(16.dp * indent)) }) else null,
-                        trailing = { CircleAction(icon = MellowIcons.ChevronRight, style = CircleStyle.Plain, contentDescription = "Open ${row.target.title}") }
-                    )
-                }
+        @Composable
+        fun group(label: String?, rows: List<TaskRow>) {
+            if (label != null) SectionLabel(label)
+            // Indent relative to the shallowest row in the group, so a paused part is not pushed right.
+            val base = rows.minOf { it.depth }
+            rows.forEach { row ->
+                val indent = (row.depth - base).coerceIn(0, 2)
+                ListRow(
+                    title = row.target.title,
+                    subtitle = stateLine(row.target, evaluator, today),
+                    titleStyle = if (indent > 0) MellowTheme.type.body.copy(color = MellowColors.Ink) else MellowTheme.type.rowTitle,
+                    onClick = { nav.push(Route.Target(row.target.id)) },
+                    leading = if (indent > 0) ({ Spacer(Modifier.width(16.dp * indent)) }) else null,
+                    trailing = {
+                        if (row.parts > 0) {
+                            val open = row.target.id in expanded
+                            CircleAction(
+                                icon = if (open) MellowIcons.ChevronUp else MellowIcons.ChevronDown,
+                                contentDescription = if (open) "Hide the parts of ${row.target.title}" else "Show the ${row.parts} parts of ${row.target.title}",
+                                onClick = { expanded = if (open) expanded - row.target.id else expanded + row.target.id }
+                            )
+                        } else {
+                            CircleAction(icon = MellowIcons.ChevronRight, style = CircleStyle.Plain, contentDescription = "Open ${row.target.title}")
+                        }
+                    }
+                )
+            }
+        }
+
+        if (panelSplits(600.dp) && groups.isNotEmpty() && ordered.size > 4) {
+            // Wide panel: two columns. Active on the left and the rest on the right, or, with
+            // only one group, that group split between plans (a plan stays with its parts).
+            if (groups.size > 1) {
+                SideBySide(
+                    { Column { group(groups.first().first, groups.first().second) } },
+                    { Column { groups.drop(1).forEach { (label, rows) -> group(label, rows) } } }
+                )
+            } else {
+                val (label, rows) = groups.first()
+                val clusters = ArrayList<MutableList<TaskRow>>()
+                rows.forEach { r -> if (clusters.isEmpty() || r.depth == rows.minOf { it.depth }) clusters += mutableListOf(r) else clusters.last() += r }
+                val (left, right) = balancedHalves(clusters) { it.size }
+                SideBySide(
+                    { Column { group(label, left.flatten()) } },
+                    { Column { if (right.isNotEmpty()) { SectionLabel(" "); group(null, right.flatten()) } } }
+                )
+            }
+        } else {
+            Column {
+                groups.forEach { (label, rows) -> group(label, rows) }
             }
         }
     }

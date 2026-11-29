@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.material3.Text
@@ -26,7 +27,16 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.ui.AppState
 import com.olyxit.mellow.ui.LocalAppState
+import com.olyxit.mellow.ui.components.BubbleBesideMilo
 import com.olyxit.mellow.ui.components.GlassCard
+import com.olyxit.mellow.ui.components.LocalWideLayout
+import com.olyxit.mellow.ui.components.WideFrame
+import com.olyxit.mellow.ui.components.WideMetrics
+import com.olyxit.mellow.ui.milo.MiloThought
+import com.olyxit.mellow.ui.theme.MellowColors
+import androidx.compose.ui.graphics.Color
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.olyxit.mellow.ui.components.GlassPill
 import com.olyxit.mellow.ui.components.MiloBar
 import com.olyxit.mellow.ui.components.Scene
@@ -69,6 +79,11 @@ fun HomeScreen() {
     val thought = if (HomeSession.bubbleDismissed) null else miloThought(app)
     val next = model.next
 
+    if (LocalWideLayout.current) {
+        WideHome(model, thought, now)
+        return
+    }
+
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val screenHeight = maxHeight
         SceneBackground(Scene.HOME)
@@ -86,6 +101,8 @@ fun HomeScreen() {
             Spacer(Modifier.weight(1f))
             Column(
                 modifier = Modifier
+                    // On a wide window the cards stay a phone-width column on the left.
+                    .widthIn(max = 480.dp)
                     .fillMaxWidth()
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
@@ -104,20 +121,88 @@ fun HomeScreen() {
                     }
                     Spacer(Modifier.height(screenHeight * 0.09f))
                 }
-                if (next != null) {
-                    GlassCard(onClick = { nav.push(Route.Target(next.target.id)) }) {
-                        Column(Modifier.weight(1f)) {
-                            Text("Next · ${next.detail}", style = MellowTheme.type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            Text(next.title, style = MellowTheme.type.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                        }
-                        TodayActionCircle(next, size = 44.dp) { runTodayAction(app, nav, next) }
-                    }
-                }
+                if (next != null) NextCard(next)
                 MiloBar(
                     onClick = { nav.push(Route.Milo()) },
                     onMic = if (voiceAvailable()) ({ nav.push(Route.Milo()) }) else null
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun NextCard(next: TodayItem, fill: Color = MellowColors.Glass) {
+    val app = LocalAppState.current
+    val nav = LocalNavigator.current
+    GlassCard(onClick = { nav.push(Route.Target(next.target.id)) }, fill = fill) {
+        Column(Modifier.weight(1f)) {
+            Text("Next · ${next.detail}", style = MellowTheme.type.label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(next.title, style = MellowTheme.type.title, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        TodayActionCircle(next, size = 44.dp) { runTodayAction(app, nav, next) }
+    }
+}
+
+/**
+ * Home on a wide window, where Home and Today are one screen. Column A is the scene with the
+ * day pill, the headline and Milo's bubble beside Milo; column B is the panel with the Next
+ * card, the whole day, and the "Tell Milo…" bar pinned at its foot.
+ */
+@Composable
+private fun WideHome(model: TodayModel, thought: MiloThought?, now: LocalDateTime) {
+    val nav = LocalNavigator.current
+    val next = model.next
+    WideFrame(
+        scene = Scene.HOME,
+        // As tall as the day needs, with the Milo bar right under the list; and no wider
+        // than a single list of rows reads well.
+        fillHeight = false,
+        panelMaxWidth = 600.dp,
+        sceneContent = {
+            BoxWithConstraints(Modifier.fillMaxSize()) {
+                val sceneWidth = WideMetrics.sceneColumnWidth(maxWidth)
+                Column(
+                    Modifier
+                        .windowInsetsPadding(WindowInsets.safeDrawing)
+                        .padding(start = 32.dp, top = WideMetrics.TopPad)
+                        .widthIn(max = (sceneWidth - 48.dp).coerceAtLeast(240.dp))
+                ) {
+                    GlassPill(dayPartLabel(now))
+                    Text(text = model.headline(), style = MellowTheme.type.display, modifier = Modifier.padding(top = 18.dp))
+                }
+            }
+            if (thought != null) {
+                BubbleBesideMilo(Scene.HOME, minTop = 150.dp) { tailEnd ->
+                    SpeechBubble(
+                        tailEnd = tailEnd,
+                        text = thought.text,
+                        primary = thought.actionLabel?.takeIf { thought.action != null },
+                        onPrimary = { thought.action?.let(nav::push) },
+                        secondary = thought.dismissLabel,
+                        onSecondary = { HomeSession.bubbleDismissed = true }
+                    )
+                }
+            }
+        }
+    ) {
+        Column(
+            modifier = Modifier
+                .weight(1f, fill = false)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
+                .padding(start = WideMetrics.PanelPadding, end = WideMetrics.PanelPadding, top = 28.dp, bottom = 20.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            TodayHeader(model, title = "Today")
+            if (next != null) NextCard(next, fill = MellowColors.GlassStrong)
+            TodayList(model)
+        }
+        Box(Modifier.fillMaxWidth().padding(start = WideMetrics.PanelPadding, end = WideMetrics.PanelPadding, top = 4.dp, bottom = 24.dp)) {
+            MiloBar(
+                onClick = { nav.push(Route.Milo()) },
+                onMic = if (voiceAvailable()) ({ nav.push(Route.Milo()) }) else null
+            )
         }
     }
 }

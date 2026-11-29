@@ -25,7 +25,9 @@ import com.olyxit.mellow.shared.model.TargetStatus
 import com.olyxit.mellow.shared.model.TrackingMode
 import com.olyxit.mellow.ui.LocalAppState
 import com.olyxit.mellow.ui.amount
+import com.olyxit.mellow.ui.components.AdaptiveGrid
 import com.olyxit.mellow.ui.components.CircleAction
+import com.olyxit.mellow.ui.components.TwoPane
 import com.olyxit.mellow.ui.components.CircleStyle
 import com.olyxit.mellow.ui.components.LinkRow
 import com.olyxit.mellow.ui.components.ListRow
@@ -73,42 +75,50 @@ fun TargetProgressScreen(targetId: String) {
 
     SceneSheetScaffold(sceneFor(target, evaluator), miloTargetId = targetId) {
         SheetHeader(title = headline, kicker = progressKicker(target, evaluator, "progress"))
-        ProgressPeriodBar(period, today, onChange = { period = it })
+        // On a wide panel the chart sits on the left and the facts and parts on the right.
+        TwoPane(
+            startWeight = 1.15f,
+            endWeight = 0.85f,
+            start = {
+                ProgressPeriodBar(period, today, onChange = { period = it })
 
-        Well {
-            ProgressBarChart(
-                buckets = buckets,
-                futureFrom = futureFrom,
-                labelEvery = if (period.kind == ProgressPeriodKind.MONTH) 7 else 1,
-                description = headline
-            )
-        }
-        if (countsChildren) {
-            Text("Each bar counts the parts with something logged that day.", style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted))
-        }
-
-        ProgressFacts(target, ev, evaluator, buckets, futureFrom, refDate == today)
-
-        if (children.isNotEmpty()) {
-            SectionLabel("Parts")
-            Column {
-                children.forEach { child ->
-                    val childEv = evaluator.evaluate(child.id, refDate, today)
-                    ProgressTargetRow(
-                        title = child.title,
-                        line = progressStateLine(child, childEv),
-                        fraction = progressFraction(child, childEv),
-                        over = childEv.status == PeriodStatus.EXCEEDED,
-                        onClick = { nav.push(Route.TargetProgress(child.id)) }
+                Well {
+                    ProgressBarChart(
+                        buckets = buckets,
+                        futureFrom = futureFrom,
+                        labelEvery = if (period.kind == ProgressPeriodKind.MONTH) 7 else 1,
+                        description = headline
                     )
                 }
-            }
-        }
+                if (countsChildren) {
+                    Text("Each bar counts the parts with something logged that day.", style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted))
+                }
+            },
+            end = {
+                ProgressFacts(target, ev, evaluator, buckets, futureFrom, refDate == today)
 
-        LinkRow {
-            TextLink("See the log", onClick = { nav.push(Route.TargetLog(targetId)) })
-            TextLink("Notes", onClick = { nav.push(Route.TargetNotes(targetId)) })
-        }
+                if (children.isNotEmpty()) {
+                    SectionLabel("Parts")
+                    Column {
+                        children.forEach { child ->
+                            val childEv = evaluator.evaluate(child.id, refDate, today)
+                            ProgressTargetRow(
+                                title = child.title,
+                                line = progressStateLine(child, childEv),
+                                fraction = progressFraction(child, childEv),
+                                over = childEv.status == PeriodStatus.EXCEEDED,
+                                onClick = { nav.push(Route.TargetProgress(child.id)) }
+                            )
+                        }
+                    }
+                }
+
+                LinkRow {
+                    TextLink("See the log", onClick = { nav.push(Route.TargetLog(targetId)) })
+                    TextLink("Notes", onClick = { nav.push(Route.TargetNotes(targetId)) })
+                }
+            }
+        )
     }
 }
 
@@ -132,16 +142,15 @@ fun ProgressOverviewScreen() {
         if (rows.isEmpty()) {
             Text("Once you add a task, how it is going shows up here.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
         }
-        Column {
-            ordered.forEach { row ->
-                ProgressTargetRow(
-                    title = row.target.title,
-                    line = row.line,
-                    fraction = row.fraction,
-                    over = row.over,
-                    onClick = { nav.push(Route.TargetProgress(row.target.id)) }
-                )
-            }
+        // Two columns of tasks on a wide panel.
+        AdaptiveGrid(ordered, minCell = 280.dp, maxColumns = 2, gap = 32.dp) { row ->
+            ProgressTargetRow(
+                title = row.target.title,
+                line = row.line,
+                fraction = row.fraction,
+                over = row.over,
+                onClick = { nav.push(Route.TargetProgress(row.target.id)) }
+            )
         }
     }
 }

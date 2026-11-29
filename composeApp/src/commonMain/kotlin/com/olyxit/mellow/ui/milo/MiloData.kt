@@ -33,11 +33,6 @@ internal fun openDueLeaves(ev: TargetEvaluator, today: LocalDate): List<Pair<Tar
 internal fun slotsDone(ev: TargetEvaluator, targetId: String, date: LocalDate): Set<String> =
     ev.logsFor(targetId).filter { it.localDate == date }.mapNotNull { it.slot }.toSet()
 
-private val COUNT_UNITS = setOf(
-    "", "x", "glass", "glasses", "cup", "cups", "time", "times", "rep", "reps", "page", "pages",
-    "session", "sessions", "serving", "servings", "chapter", "chapters", "lesson", "lessons", "question", "questions"
-)
-
 /** One thing that can be logged with a single tap, from Milo's opened bar. */
 internal class QuickLog(val target: Target, val subtitle: String, val buttonLabel: String, val log: (AppState) -> Unit)
 
@@ -59,7 +54,7 @@ internal fun quickLogs(ev: TargetEvaluator, today: LocalDate, limit: Int = 4): L
                 }
             }
             t.trackingMode == TrackingMode.REACH_TARGET && t.aggregation == Aggregation.SUM &&
-                t.unit.trim().lowercase() in COUNT_UNITS && (e.targetValue ?: 0.0) <= 30.0 ->
+                (e.targetValue ?: 0.0).let { it >= 1.0 && it <= 20.0 && it == kotlin.math.floor(it) } ->
                 QuickLog(t, progressText(e.currentValue, e.targetValue, t.unit), "+1") { app -> app.addLog(t.id, 1.0) }
             else -> null
         }

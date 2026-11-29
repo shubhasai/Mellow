@@ -22,6 +22,9 @@ import com.olyxit.mellow.ui.components.MellowIcons
 import com.olyxit.mellow.ui.components.SceneSheetScaffold
 import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SheetHeader
+import com.olyxit.mellow.ui.components.SideBySide
+import com.olyxit.mellow.ui.components.balancedHalves
+import com.olyxit.mellow.ui.components.panelSplits
 import com.olyxit.mellow.ui.components.SmallPillButton
 import com.olyxit.mellow.ui.components.sceneFor
 import com.olyxit.mellow.ui.nav.LocalNavigator
@@ -69,25 +72,37 @@ fun TargetLogScreen(targetId: String) {
             )
         }
 
-        byDay.forEach { (day, dayLogs) ->
-            SectionLabel(relativeDay(day, today))
-            Column {
-                val (imported, manual) = dayLogs.partition { it.externalId != null }
-                manual.forEach { log ->
-                    val owner = subtree[log.targetId] ?: target
-                    LogEntryRow(
-                        log = log,
-                        owner = owner,
-                        showOwner = log.targetId != targetId,
-                        timeZone = app.timeZone,
-                        onClick = { nav.push(Route.LogEntry(log.targetId, log.id)) }
-                    )
-                }
-                imported.groupBy { it.targetId }.forEach { (ownerId, items) ->
-                    val owner = subtree[ownerId] ?: target
-                    LogImportedRow(owner, items, showOwner = ownerId != targetId)
+        @Composable
+        fun days(list: List<Map.Entry<kotlinx.datetime.LocalDate, List<TargetLog>>>) {
+            list.forEach { (day, dayLogs) ->
+                SectionLabel(relativeDay(day, today))
+                Column {
+                    val (imported, manual) = dayLogs.partition { it.externalId != null }
+                    manual.forEach { log ->
+                        val owner = subtree[log.targetId] ?: target
+                        LogEntryRow(
+                            log = log,
+                            owner = owner,
+                            showOwner = log.targetId != targetId,
+                            timeZone = app.timeZone,
+                            onClick = { nav.push(Route.LogEntry(log.targetId, log.id)) }
+                        )
+                    }
+                    imported.groupBy { it.targetId }.forEach { (ownerId, items) ->
+                        val owner = subtree[ownerId] ?: target
+                        LogImportedRow(owner, items, showOwner = ownerId != targetId)
+                    }
                 }
             }
+        }
+
+        val entries = byDay.entries.toList()
+        if (panelSplits() && entries.size > 1) {
+            // Wide panel: the days flow into two columns, newest first on the left.
+            val (left, right) = balancedHalves(entries) { it.value.size + 1 }
+            SideBySide({ Column { days(left) } }, { Column { days(right) } })
+        } else {
+            days(entries)
         }
     }
 }

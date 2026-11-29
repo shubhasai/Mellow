@@ -6,7 +6,17 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
@@ -17,15 +27,21 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.ui.AppState
 import com.olyxit.mellow.ui.LocalAppState
+import com.olyxit.mellow.ui.components.LocalRouteTransition
+import com.olyxit.mellow.ui.components.LocalWideLayout
+import com.olyxit.mellow.ui.components.WideMetrics
 import com.olyxit.mellow.ui.create.CreateTargetScreen
 import com.olyxit.mellow.ui.create.EditTargetScreen
 import com.olyxit.mellow.ui.home.HomeScreen
 import com.olyxit.mellow.ui.home.MenuOverlay
 import com.olyxit.mellow.ui.home.TasksScreen
 import com.olyxit.mellow.ui.home.TodayScreen
+import com.olyxit.mellow.ui.milo.MiloHistoryScreen
 import com.olyxit.mellow.ui.milo.MiloScreen
 import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.nav.Navigator
@@ -53,24 +69,54 @@ fun App() {
         val app = remember { AppState.create(scope) }
         val nav = remember { Navigator() }
         LaunchedEffect(Unit) { app.start() }
+        val focusManager = LocalFocusManager.current
 
         CompositionLocalProvider(LocalAppState provides app, LocalNavigator provides nav) {
             PlatformBackHandler(enabled = nav.canPop || nav.menuOpen) {
                 if (nav.menuOpen) nav.menuOpen = false else nav.pop()
             }
-            // On a wide window (web, tablets) the app stays a phone-width column.
-            Box(Modifier.fillMaxSize().background(MellowColors.Linen), contentAlignment = Alignment.TopCenter) {
-                Box(Modifier.widthIn(max = 480.dp).fillMaxSize().clipToBounds().background(MellowColors.Cream)) {
-                    AnimatedContent(
-                        targetState = nav.current,
-                        transitionSpec = { fadeIn(tween(220)) togetherWith fadeOut(tween(160)) },
-                        modifier = Modifier.fillMaxSize()
-                    ) { route ->
-                        RouteContent(route)
+            // Phones get one column; wide windows (web, tablets) the two-column layout.
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MellowColors.Linen)
+                    // A tap on anything that is not a control closes the keyboard (iOS has no key for it).
+                    .pointerInput(Unit) { detectTapGestures(onTap = { focusManager.clearFocus() }) },
+                contentAlignment = Alignment.TopCenter
+            ) {
+                BoxWithConstraints(Modifier.fillMaxSize()) {
+                    if (maxWidth < WideMetrics.Breakpoint) {
+                        // Phones, and narrow windows: one phone-width column.
+                        Box(Modifier.widthIn(max = 480.dp).fillMaxSize().align(Alignment.TopCenter).clipToBounds().background(MellowColors.Cream)) {
+                            RouteHost(nav.current)
+                            MenuOverlay(open = nav.menuOpen, onDismiss = { nav.menuOpen = false })
+                        }
+                    } else {
+                        // Wide windows (web, tablets in landscape): the scene in column A on the
+                        // left, every screen's content in the glass panel of column B (WideMetrics).
+                        CompositionLocalProvider(LocalWideLayout provides true) {
+                            Box(Modifier.fillMaxSize().background(MellowColors.Cream)) {
+                                RouteHost(nav.current)
+                                MenuOverlay(open = nav.menuOpen, onDismiss = { nav.menuOpen = false })
+                            }
+                        }
                     }
-                    MenuOverlay(open = nav.menuOpen, onDismiss = { nav.menuOpen = false })
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun RouteHost(route: Route) {
+    AnimatedContent(
+        targetState = route,
+        // The scenes cross-fade; on phones the sheet itself slides (see SceneSheetScaffold).
+        transitionSpec = { fadeIn(tween(300)) togetherWith fadeOut(tween(300)) },
+        modifier = Modifier.fillMaxSize()
+    ) { shown ->
+        CompositionLocalProvider(LocalRouteTransition provides this) {
+            RouteContent(shown)
         }
     }
 }
@@ -87,9 +133,10 @@ private fun RouteContent(route: Route) {
         is Route.TargetNotes -> TargetNotesScreen(route.id)
         is Route.NoteEditor -> NoteEditorScreen(route.targetId)
         is Route.LogEntry -> LogEntryScreen(route.targetId, route.logId)
-        is Route.Create -> CreateTargetScreen(route.parentId)
+        is Route.Create -> CreateTargetScreen(route.parentId, route.title)
         is Route.EditTarget -> EditTargetScreen(route.id)
         is Route.Milo -> MiloScreen(route.targetId, route.prefill, route.deep)
+        is Route.MiloHistory -> MiloHistoryScreen(route.targetId)
         Route.Progress -> ProgressOverviewScreen()
         Route.Settings -> SettingsScreen()
         Route.MiloSettings -> MiloSettingsScreen()

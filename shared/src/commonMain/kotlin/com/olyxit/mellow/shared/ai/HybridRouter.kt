@@ -13,6 +13,20 @@ enum class InferenceMode { ONLY_ON_DEVICE, PREFER_ON_DEVICE, ONLY_IN_CLOUD }
 /** Where a response actually came from, as reported by the SDK. */
 enum class InferenceSource { ON_DEVICE, IN_CLOUD }
 
+/**
+ * Which model the user wants Milo to use. AUTO lets [HybridRouter] decide from consent and
+ * connection; the other two are the user overriding that.
+ */
+enum class ModelChoice {
+    AUTO,
+
+    /** Always the model on this device; nothing is sent anywhere. */
+    ON_DEVICE,
+
+    /** Always the cloud model. Picking it is the user's go-ahead to send this chat to the cloud. */
+    CLOUD
+}
+
 enum class RouteBlock {
     /** Consent is still ASK: prompt the user before any cloud call. */
     NEEDS_CLOUD_CONSENT,
@@ -54,12 +68,33 @@ object HybridRouter {
         consent: CloudConsent,
         online: Boolean,
         platform: Platform,
-        config: AiConfig = AiConfig()
+        config: AiConfig = AiConfig(),
+        choice: ModelChoice = ModelChoice.AUTO
     ): RouteDecision {
         val deviceBudget = when (platform) {
             Platform.IOS -> config.iosInputTokenBudget
             Platform.ANDROID -> config.androidInputTokenBudget
             Platform.WEB -> config.webInputTokenBudget
+        }
+
+        // The user's own pick comes first.
+        when (choice) {
+            ModelChoice.ON_DEVICE -> return RouteDecision(InferenceMode.ONLY_ON_DEVICE, config.fastModel, deviceBudget)
+            ModelChoice.CLOUD -> {
+                // Choosing the cloud model is consent for this chat, but "never" still wins.
+                val blocked = when {
+                    consent == CloudConsent.NEVER -> RouteBlock.CLOUD_DISABLED
+                    !online -> RouteBlock.NEEDS_CONNECTION
+                    else -> null
+                }
+                return RouteDecision(
+                    mode = if (blocked == null) InferenceMode.ONLY_IN_CLOUD else null,
+                    cloudModel = if (deep) config.deepModel else config.fastModel,
+                    inputTokenBudget = config.cloudInputTokenBudget,
+                    blocked = blocked
+                )
+            }
+            ModelChoice.AUTO -> Unit
         }
 
         if (deep) {
@@ -83,9 +118,18 @@ object HybridRouter {
     }
 
     /** The badge shown on a reply, built from what the SDK reported rather than what was planned. */
-    fun badge(source: InferenceSource, platform: Platform, deep: Boolean, trimmed: Boolean): ExecutionBadge = when {
+    fun badge(
+        source: InferenceSource,
+        platform: Platform,
+        deep: Boolean,
+        trimmed: Boolean,
+        /** The user picked the cloud model, so a cloud answer is not a fallback. */
+        choseCloud: Boolean = false
+    ): ExecutionBadge = when {
         source == InferenceSource.IN_CLOUD && deep ->
             ExecutionBadge(Engine.CLOUD_GEMINI, Route.CLOUD_DEEP, "☁️ Cloud · deep")
+        source == InferenceSource.IN_CLOUD && choseCloud ->
+            ExecutionBadge(Engine.CLOUD_GEMINI, Route.CLOUD_FALLBACK, "☁️ Cloud")
         source == InferenceSource.IN_CLOUD ->
             ExecutionBadge(Engine.CLOUD_GEMINI, Route.CLOUD_FALLBACK, "☁️ Cloud · fallback")
         else -> {
@@ -96,6 +140,13 @@ object HybridRouter {
                 else -> ExecutionBadge(engine, Route.ON_DEVICE, "⚡ On-device · Gemini Nano")
             }
         }
+    }
+
+    /** [deep] = the blocked turn was Plan Builder; otherwise the user had picked the cloud model. */
+    fun blockedMessage(block: RouteBlock, deep: Boolean): String = if (deep) blockedMessage(block) else when (block) {
+        RouteBlock.NEEDS_CLOUD_CONSENT -> "This needs the cloud. Allow it in Milo's settings, or switch Milo to this device."
+        RouteBlock.CLOUD_DISABLED -> "Cloud is switched off in Milo's settings, so the cloud model can't be used. Switch Milo to this device or to Auto."
+        RouteBlock.NEEDS_CONNECTION -> "The cloud model needs an internet connection. Switch Milo to this device, or try again when you're online."
     }
 
     fun blockedMessage(block: RouteBlock): String = when (block) {
