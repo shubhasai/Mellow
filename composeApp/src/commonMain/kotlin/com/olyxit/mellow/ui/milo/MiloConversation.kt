@@ -1,0 +1,360 @@
+package com.olyxit.mellow.ui.milo
+
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Icon
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
+import androidx.compose.ui.unit.dp
+import com.olyxit.mellow.shared.ai.AiActionType
+import com.olyxit.mellow.shared.ai.MiloTurn
+import com.olyxit.mellow.shared.ai.PlannedAction
+import com.olyxit.mellow.shared.ai.RiskTier
+import com.olyxit.mellow.shared.ai.RouteBlock
+import com.olyxit.mellow.shared.model.Engine
+import com.olyxit.mellow.shared.model.Target
+import com.olyxit.mellow.ui.components.MellowIcons
+import com.olyxit.mellow.ui.components.MiloFace
+import com.olyxit.mellow.ui.components.PrimaryButton
+import com.olyxit.mellow.ui.components.SmallPillButton
+import com.olyxit.mellow.ui.components.TextLink
+import com.olyxit.mellow.ui.components.Well
+import com.olyxit.mellow.ui.components.glass
+import com.olyxit.mellow.ui.components.quietClickable
+import androidx.compose.runtime.getValue
+import com.olyxit.mellow.ui.theme.MellowColors
+import com.olyxit.mellow.ui.theme.MellowTheme
+
+private val MiloBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
+private val UserBubbleShape = RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
+private val RowShape = RoundedCornerShape(16.dp)
+
+/** Callbacks a rendered entry needs; the screen owns the state changes. */
+internal class EntryActions(
+    val onUndo: (MiloEntry) -> Unit,
+    val onConfirm: (MiloEntry) -> Unit,
+    val onDismissPending: (MiloEntry) -> Unit,
+    val onChangePlan: () -> Unit,
+    val onAllowOnce: (MiloEntry) -> Unit,
+    val onAlwaysAllow: (MiloEntry) -> Unit,
+    val onDeclineCloud: (MiloEntry) -> Unit,
+    val onUndoConfirmed: (MiloEntry) -> Unit,
+    val onOpenTarget: (String) -> Unit,
+    val onOpenMiloSettings: () -> Unit,
+    /** Null when Milo is not scoped to a task: no "Save to notes". */
+    val onSaveToNotes: ((MiloEntry) -> Unit)?,
+    val onOpenNotes: (() -> Unit)?
+)
+
+/** The badge label without its leading emoji: "On-device · Gemini Nano". */
+internal fun badgeText(label: String): String = label.dropWhile { !it.isLetter() }.trim()
+
+@Composable
+internal fun UserLine(text: String) {
+    Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.CenterEnd) {
+        Text(
+            text,
+            style = MellowTheme.type.bodyLarge,
+            modifier = Modifier
+                .widthIn(max = 300.dp)
+                .clip(UserBubbleShape)
+                .background(MellowColors.SageWash)
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        )
+    }
+}
+
+/** Milo's words in a bubble, with an optional row of quiet actions under the text. */
+@Composable
+internal fun MiloBubble(text: String, modifier: Modifier = Modifier, footer: (@Composable () -> Unit)? = null) {
+    Column(
+        modifier
+            .widthIn(max = 340.dp)
+            .glass(MiloBubbleShape, MellowColors.GlassStrong)
+            .padding(horizontal = 14.dp, vertical = 10.dp)
+    ) {
+        Text("Milo", style = MellowTheme.type.label.copy(color = MellowColors.Sage))
+        Text(text, style = MellowTheme.type.bodyLarge, modifier = Modifier.padding(top = 2.dp))
+        footer?.invoke()
+    }
+}
+
+@Composable
+internal fun Thinking(deep: Boolean) {
+    val pulse = rememberInfiniteTransition()
+    val a by pulse.animateFloat(0.35f, 1f, infiniteRepeatable(tween(900), RepeatMode.Reverse))
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        MiloFace(Modifier.alpha(a), size = 28.dp)
+        Text(
+            if (deep) "Milo is building your plan…" else "Milo is thinking…",
+            style = MellowTheme.type.body.copy(color = MellowColors.Muted)
+        )
+    }
+}
+
+@Composable
+private fun Muted(text: String, modifier: Modifier = Modifier) {
+    Text(text, style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted), modifier = modifier)
+}
+
+/** A tappable suggestion row, as in the mock "Ask 1". */
+@Composable
+internal fun SuggestionRow(text: String, onClick: () -> Unit) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clip(RowShape)
+            .background(MellowColors.Well)
+            .quietClickable(onClick = onClick)
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            text,
+            style = MellowTheme.type.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            modifier = Modifier.weight(1f)
+        )
+        Icon(MellowIcons.ChevronRight, null, tint = MellowColors.Muted, modifier = Modifier.size(20.dp))
+    }
+}
+
+/** One exchange: the user's line, then Milo's reply and whatever it changed or proposes. */
+@Composable
+internal fun EntryView(entry: MiloEntry, actions: EntryActions) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        UserLine(entry.message)
+        val turn = entry.turn
+        when {
+            entry.failed != null -> MiloBubble(entry.failed!!)
+            turn == null -> Thinking(entry.deep)
+            turn.blocked != null -> BlockedView(entry, turn.blocked!!, turn, actions)
+            else -> TurnView(entry, turn, actions)
+        }
+    }
+}
+
+@Composable
+private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
+    val canSave = actions.onSaveToNotes != null && turn.error == null && turn.reply.isNotBlank()
+    MiloBubble(
+        turn.reply,
+        footer = if (!canSave) null else {
+            {
+                Row(Modifier.padding(top = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (entry.savedToNotes) {
+                        Muted("Saved to notes")
+                        if (actions.onOpenNotes != null) TextLink("See notes", actions.onOpenNotes, color = MellowColors.Sage)
+                    } else {
+                        TextLink("Save to notes", { actions.onSaveToNotes?.invoke(entry) }, color = MellowColors.Sage)
+                    }
+                }
+            }
+        }
+    )
+
+    if (turn.applied.isNotEmpty()) {
+        Well {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                turn.applied.forEach { DoneLine(it.summary, struck = entry.undone) }
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    when {
+                        entry.undone -> Muted("Undone. Nothing from this is left.")
+                        turn.undoBatchId != null -> TextLink("Undo", { actions.onUndo(entry) }, color = MellowColors.Sage)
+                    }
+                }
+            }
+        }
+    }
+
+    if (turn.pending.isNotEmpty()) PendingView(entry, turn, actions)
+
+    // When nothing was accepted the reply already carries the reasons.
+    val replyHasReasons = turn.applied.isEmpty() && turn.pending.isEmpty()
+    if (turn.rejected.isNotEmpty() && !replyHasReasons) {
+        Column {
+            turn.rejected.map { it.reason }.distinct().forEach { Muted("Left out: $it") }
+        }
+    }
+
+    turn.badge?.let { Muted(badgeText(it.label), Modifier.padding(start = 4.dp)) }
+}
+
+@Composable
+private fun DoneLine(text: String, struck: Boolean = false) {
+    Row(verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Icon(
+            MellowIcons.Check,
+            null,
+            tint = if (struck) MellowColors.Muted else MellowColors.Sage,
+            modifier = Modifier.padding(top = 1.dp).size(18.dp)
+        )
+        Text(
+            text,
+            style = MellowTheme.type.body.copy(
+                color = if (struck) MellowColors.Muted else MellowColors.Ink,
+                textDecoration = if (struck) TextDecoration.LineThrough else null
+            )
+        )
+    }
+}
+
+private fun confirmLabel(pending: List<PlannedAction>, isPlan: Boolean): String = when {
+    pending.any { it.action.type == AiActionType.DELETE_TARGET } -> "Yes, delete"
+    pending.any { it.tier == RiskTier.CONFIRM } -> "Yes, do it"
+    isPlan -> "Add this plan"
+    pending.all { it.action.type == AiActionType.CREATE_TARGET || it.action.type == AiActionType.ADD_LOG } -> "Add this"
+    else -> "Yes, change it"
+}
+
+@Composable
+private fun PendingView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
+    val pending = turn.pending
+    val created = pending.filter { it.action.type == AiActionType.CREATE_TARGET }.flatMap { it.targetWrites }
+    val isPlan = created.size >= 2
+    val others = pending.filter { it.action.type != AiActionType.CREATE_TARGET || !isPlan }
+    val destructive = pending.any { it.tier == RiskTier.CONFIRM }
+
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        if (isPlan) {
+            val cloud = turn.badge?.engine == Engine.CLOUD_GEMINI
+            Text(
+                if (cloud) "Milo suggests · made in the cloud" else "Milo suggests · made on your device",
+                style = MellowTheme.type.label
+            )
+            PlanOutline(created)
+        } else {
+            Text(if (destructive) "Please confirm" else "Milo suggests", style = MellowTheme.type.label)
+        }
+        others.forEach { DoneLineQuiet(it.summary) }
+
+        when (entry.pending) {
+            Resolution.OPEN -> {
+                if (isPlan) {
+                    PrimaryButton(confirmLabel(pending, true), { actions.onConfirm(entry) })
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterHorizontally)) {
+                        TextLink("Change it", actions.onChangePlan)
+                        TextLink("Not now", { actions.onDismissPending(entry) })
+                    }
+                } else {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        SmallPillButton(confirmLabel(pending, false), { actions.onConfirm(entry) })
+                        TextLink("Not now", { actions.onDismissPending(entry) })
+                    }
+                }
+            }
+            Resolution.ADDED -> Row(verticalAlignment = Alignment.CenterVertically) {
+                if (entry.confirmedUndone) {
+                    Muted("Undone. Nothing from this is left.")
+                } else {
+                    Muted(if (destructive) "Done." else if (isPlan) "Added." else "Done.")
+                    if (entry.confirmedBatchId != null) TextLink("Undo", { actions.onUndoConfirmed(entry) }, color = MellowColors.Sage)
+                    val roots = created.filter { c -> created.none { it.id == c.parentId } }
+                    if (roots.size == 1 && !destructive) TextLink("Open it", { actions.onOpenTarget(roots.first().id) }, color = MellowColors.Sage)
+                }
+            }
+            Resolution.DISMISSED -> Muted("Left as it was.")
+        }
+    }
+}
+
+@Composable
+private fun DoneLineQuiet(text: String) {
+    Text("· $text", style = MellowTheme.type.body)
+}
+
+/** The new targets as an indented outline: the plan, its parts, their parts. */
+@Composable
+private fun PlanOutline(created: List<Target>) {
+    val ids = created.map { it.id }.toSet()
+    val roots = created.filter { it.parentId == null || it.parentId !in ids }
+    val single = roots.singleOrNull()
+    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+        if (single != null) {
+            Text(single.title, style = MellowTheme.type.headlineSmall)
+            val parts = created.count { it.parentId == single.id }
+            val line = listOfNotNull(scheduleLabel(single).ifBlank { null }, if (parts > 0) "$parts parts" else null).joinToString(" · ")
+            if (line.isNotEmpty()) Text(line, style = MellowTheme.type.body.copy(color = MellowColors.Muted))
+            Column(Modifier.padding(top = 6.dp)) { OutlineChildren(single.id, created, depth = 0) }
+        } else {
+            roots.forEach { OutlineRow(it, created, depth = 0) }
+        }
+    }
+}
+
+@Composable
+private fun OutlineChildren(parentId: String, created: List<Target>, depth: Int) {
+    created.filter { it.parentId == parentId }.sortedBy { it.sortOrder }.forEach { OutlineRow(it, created, depth) }
+}
+
+@Composable
+private fun OutlineRow(t: Target, created: List<Target>, depth: Int) {
+    Row(
+        Modifier.fillMaxWidth().padding(start = (depth * 18).dp, top = 6.dp, bottom = 6.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(
+            t.title,
+            style = if (depth == 0) MellowTheme.type.rowTitle else MellowTheme.type.body,
+            modifier = Modifier.weight(1f)
+        )
+        val label = scheduleLabel(t)
+        if (label.isNotEmpty()) Text(label, style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted))
+    }
+    if (depth < 4) OutlineChildren(t.id, created, depth + 1)
+}
+
+@Composable
+private fun BlockedView(entry: MiloEntry, block: RouteBlock, turn: MiloTurn, actions: EntryActions) {
+    when (block) {
+        RouteBlock.NEEDS_CLOUD_CONSENT -> Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Icon(MellowIcons.Cloud, null, tint = MellowColors.Sage, modifier = Modifier.size(20.dp))
+                Text("This needs the cloud", style = MellowTheme.type.rowTitle)
+            }
+            Text(
+                "Building a plan runs in the cloud, so your message and a short summary of your tasks would leave this device. " +
+                    "Everything else stays here.",
+                style = MellowTheme.type.body.copy(color = MellowColors.Label)
+            )
+            if (entry.consentDeclined) {
+                Muted("Kept on this device. Nothing was sent.")
+            } else {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SmallPillButton("Allow once", { actions.onAllowOnce(entry) })
+                    SmallPillButton("Always allow", { actions.onAlwaysAllow(entry) }, filled = false)
+                    TextLink("Not now", { actions.onDeclineCloud(entry) })
+                }
+            }
+        }
+        RouteBlock.CLOUD_DISABLED -> MiloBubble(turn.reply) {
+            TextLink("Milo settings", actions.onOpenMiloSettings, color = MellowColors.Sage, modifier = Modifier.padding(top = 2.dp))
+        }
+        RouteBlock.NEEDS_CONNECTION -> MiloBubble(turn.reply)
+    }
+}

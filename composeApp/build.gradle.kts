@@ -75,6 +75,10 @@ kotlin {
     }
 }
 
+compose.resources {
+    packageOfResClass = "com.olyxit.mellow.resources"
+}
+
 android {
     namespace = "com.olyxit.mellow"
     compileSdk = libs.versions.android.compileSdk.get().toInt()

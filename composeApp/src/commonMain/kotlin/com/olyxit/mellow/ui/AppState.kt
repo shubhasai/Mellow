@@ -1,0 +1,179 @@
+package com.olyxit.mellow.ui
+
+import androidx.compose.runtime.Stable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
+import com.olyxit.mellow.Account
+import com.olyxit.mellow.createInferenceBridge
+import com.olyxit.mellow.createSnapshotStorage
+import com.olyxit.mellow.createSyncTransport
+import com.olyxit.mellow.currentAccount
+import com.olyxit.mellow.currentIdToken
+import com.olyxit.mellow.currentPlatform
+import com.olyxit.mellow.fetchRemoteAiConfig
+import com.olyxit.mellow.isOnline
+import com.olyxit.mellow.shared.ai.Milo
+import com.olyxit.mellow.shared.ai.MiloTurn
+import com.olyxit.mellow.shared.ai.PlannedAction
+import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.model.ChatScope
+import com.olyxit.mellow.shared.model.CloudConsent
+import com.olyxit.mellow.shared.model.Target
+import com.olyxit.mellow.shared.model.TargetLog
+import com.olyxit.mellow.shared.store.DemoSeedData
+import com.olyxit.mellow.shared.store.LocalStore
+import com.olyxit.mellow.shared.store.UndoBatch
+import com.olyxit.mellow.shared.sync.SyncClient
+import com.olyxit.mellow.shared.sync.SyncOutcome
+import com.olyxit.mellow.syncBaseUrl
+import kotlin.time.Clock
+import kotlin.time.Instant
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.datetime.LocalDate
+import kotlinx.datetime.LocalDateTime
+import kotlinx.datetime.TimeZone
+import kotlinx.datetime.toLocalDateTime
+
+/** How often Milo speaks up on its own (the bubble on Home). */
+enum class MiloVoice { ONLY_WHEN_ASKED, A_LITTLE, MORE }
+
+/**
+ * The one object screens talk to. It owns the store, Milo and sync, and tells Compose when
+ * data changed.
+ *
+ * Read through [evaluator], [targets] and [store]'s read methods inside a composable and the
+ * screen recomposes after every write made through this class. Never write to [store]
+ * directly from a screen: use [mutate] or the helpers below.
+ */
+@Stable
+class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val scope: CoroutineScope) {
+
+    /** Bumped on every write. Reading it (which [evaluator] does) subscribes the caller. */
+    var revision by mutableIntStateOf(0)
+        private set
+
+    var account by mutableStateOf<Account?>(null)
+    var miloVoice by mutableStateOf(MiloVoice.A_LITTLE)
+
+    private var consentState by mutableStateOf(milo.consent)
+    var consent: CloudConsent
+        get() = consentState
+        set(value) {
+            consentState = value
+            milo.consent = value
+        }
+
+    private var healthUploadState by mutableStateOf(store.syncHealthData)
+    var healthUpload: Boolean
+        get() = healthUploadState
+        set(value) {
+            healthUploadState = value
+            store.syncHealthData = value
+        }
+
+    val timeZone: TimeZone get() = TimeZone.currentSystemDefault()
+    fun now(): Instant = Clock.System.now()
+    fun nowLocal(): LocalDateTime = now().toLocalDateTime(timeZone)
+    fun today(): LocalDate = nowLocal().date
+
+    /** A fresh evaluator for the current data. Do not hold on to it across writes. */
+    val evaluator: TargetEvaluator
+        get() {
+            revision
+            return store.evaluator()
+        }
+
+    /** All targets that are not deleted, in sort order. */
+    val targets: List<Target>
+        get() {
+            revision
+            return store.targets().sortedBy { it.sortOrder }
+        }
+
+    fun target(id: String): Target? {
+        revision
+        return store.target(id)
+    }
+
+    /** Runs a write against the store and tells the UI. */
+    fun <T> mutate(block: LocalStore.() -> T): T {
+        val result = store.block()
+        revision++
+        return result
+    }
+
+    /** Call after something outside this class wrote to the store (sync, health import). */
+    fun changed() {
+        revision++
+    }
+
+    // ---------------------------------------------------------------- common writes
+
+    fun addLog(
+        targetId: String,
+        value: Double = 1.0,
+        date: LocalDate = today(),
+        metrics: Map<String, Double> = emptyMap(),
+        notes: String = ""
+    ): TargetLog = mutate { addLog(targetId, value, date, now(), metrics, notes) }
+
+    /** Ticks a reminder slot ("08:00") for today. Safe to call twice. */
+    fun logSlot(targetId: String, slot: String, date: LocalDate = today()): TargetLog = mutate { logSlot(targetId, date, slot, now()) }
+    fun unlogSlot(targetId: String, slot: String, date: LocalDate = today()) = mutate { unlogSlot(targetId, date, slot, now()) }
+    fun saveLog(log: TargetLog) = mutate { upsertLog(log.copy(updatedAt = now())) }
+    fun deleteLog(id: String) = mutate { deleteLog(id, now()) }
+    fun saveTarget(target: Target) = mutate { upsertTarget(target.copy(updatedAt = now())) }
+    fun saveTargets(targets: List<Target>) = mutate { upsertTargets(targets.map { it.copy(updatedAt = now()) }) }
+    fun deleteTarget(id: String) = mutate { deleteTargetTree(id, now()) }
+
+    // ---------------------------------------------------------------- Milo
+
+    /** One turn with Milo. Low-risk actions are already applied when this returns. */
+    suspend fun askMilo(message: String, targetId: String? = null, deep: Boolean = false): MiloTurn {
+        milo.online = isOnline()
+        val turn = milo.send(
+            message,
+            scope = if (targetId != null) ChatScope.TARGET_SCOPED else ChatScope.GLOBAL,
+            targetId = targetId,
+            deep = deep
+        )
+        revision++
+        return turn
+    }
+
+    /** Applies the actions Milo asked to confirm. */
+    fun confirm(pending: List<PlannedAction>): UndoBatch? = milo.confirm(pending).also { revision++ }
+
+    /** Undoes one batch of Milo's changes, or the latest. */
+    fun undo(batchId: String? = null): UndoBatch? = milo.undo(batchId).also { revision++ }
+
+    // ---------------------------------------------------------------- sync, start-up
+
+    suspend fun syncNow(): SyncOutcome = sync.sync().also { revision++ }
+
+    fun seedDemo() {
+        val data = DemoSeedData.build(today(), now())
+        mutate { replaceAll(data.targets, data.logs) }
+    }
+
+    /** Called once when the app opens. */
+    suspend fun start() {
+        if (store.isEmpty()) seedDemo()
+        runCatching { account = currentAccount() }
+        runCatching { fetchRemoteAiConfig()?.let { milo.config = it } }
+    }
+
+    companion object {
+        fun create(scope: CoroutineScope): AppState {
+            val store = LocalStore(createSnapshotStorage())
+            val milo = Milo(store, createInferenceBridge(), currentPlatform())
+            val sync = SyncClient(store, createSyncTransport(), syncBaseUrl(), ::currentIdToken, userId = { currentAccount()?.uid })
+            return AppState(store, milo, sync, scope)
+        }
+    }
+}
+
+val LocalAppState = staticCompositionLocalOf<AppState> { error("AppState is missing") }

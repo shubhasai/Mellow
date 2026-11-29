@@ -1,0 +1,348 @@
+package com.olyxit.mellow.ui.settings
+
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import com.olyxit.mellow.DebugHarness
+import com.olyxit.mellow.currentPlatformName
+import com.olyxit.mellow.readHealth
+import com.olyxit.mellow.scheduleReminders
+import com.olyxit.mellow.shared.MellowInfo
+import com.olyxit.mellow.shared.connect.HealthSync
+import com.olyxit.mellow.shared.engine.ReminderPlanner
+import com.olyxit.mellow.shared.model.CloudConsent
+import com.olyxit.mellow.shared.sync.SyncOutcome
+import com.olyxit.mellow.ui.LocalAppState
+import com.olyxit.mellow.ui.MiloVoice
+import com.olyxit.mellow.ui.components.GlassIconButton
+import com.olyxit.mellow.ui.components.MellowIcons
+import com.olyxit.mellow.ui.components.Scene
+import com.olyxit.mellow.ui.components.SceneSheetScaffold
+import com.olyxit.mellow.ui.components.SectionLabel
+import com.olyxit.mellow.ui.components.SheetHeader
+import com.olyxit.mellow.ui.nav.LocalNavigator
+import com.olyxit.mellow.ui.nav.Route
+import com.olyxit.mellow.ui.theme.MellowColors
+import com.olyxit.mellow.ui.theme.MellowTheme
+import kotlinx.coroutines.launch
+
+private enum class Op { ACCOUNT, SYNC, HEALTH, REMINDERS }
+
+private fun plural(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
+
+fun MiloVoice.label(): String = when (this) {
+    MiloVoice.ONLY_WHEN_ASKED -> "Only when asked"
+    MiloVoice.A_LITTLE -> "A little"
+    MiloVoice.MORE -> "More"
+}
+
+fun CloudConsent.label(): String = when (this) {
+    CloudConsent.ASK -> "Ask each time"
+    CloudConsent.ALWAYS -> "Always allow"
+    CloudConsent.NEVER -> "Never, on-device only"
+}
+
+@Composable
+fun SettingsScreen() {
+    val app = LocalAppState.current
+    val nav = LocalNavigator.current
+    val scope = rememberCoroutineScope()
+
+    var busy by remember { mutableStateOf<Op?>(null) }
+    var accountNote by remember { mutableStateOf<String?>(null) }
+    var discardConfirmed by remember { mutableStateOf(false) }
+    var syncNote by remember { mutableStateOf<String?>(null) }
+    var healthNote by remember { mutableStateOf<String?>(null) }
+    var remindersNote by remember { mutableStateOf<String?>(null) }
+    var resetArmed by remember { mutableStateOf(false) }
+    var resetNote by remember { mutableStateOf<String?>(null) }
+
+    /** Runs [block] once at a time; a failure becomes a calm line instead of a crash. */
+    fun run(op: Op, onError: (String) -> Unit, block: suspend () -> Unit) {
+        if (busy != null) return
+        busy = op
+        scope.launch {
+            try {
+                block()
+            } catch (e: Throwable) {
+                onError(e.message?.let { "That did not work: $it" } ?: "That did not work. Try again in a moment.")
+            } finally {
+                busy = null
+            }
+        }
+    }
+
+    // Reading the revision makes the counts below refresh after every write.
+    app.revision
+    val waiting = app.store.pendingCount
+    val heldBack = app.store.heldBackHealthCount
+    val account = app.account
+    val signedInWithGoogle = account?.isGuest == false
+
+    SceneSheetScaffold(Scene.HOME, showMilo = false) {
+        SheetHeader(title = "Settings")
+
+        // ------------------------------------------------------------ Account
+        Group("Account") {
+            SettingsRow(
+                title = when {
+                    account == null -> "Not signed in"
+                    account.isGuest -> "Guest"
+                    else -> account.label ?: "Google account"
+                },
+                subtitle = when {
+                    account == null -> "Your data is kept on this device"
+                    account.isGuest -> "Sign in with Google to keep your data across devices"
+                    else -> "Signed in with Google"
+                }
+            )
+            SettingsRow(
+                title = when {
+                    !signedInWithGoogle -> "Sign in with Google"
+                    discardConfirmed -> "Sign out and discard"
+                    else -> "Sign out"
+                },
+                note = accountNote,
+                enabled = busy == null || busy == Op.ACCOUNT,
+                onClick = {
+                    run(Op.ACCOUNT, { accountNote = it }) {
+                        when (val change = changeAccount(app, discardConfirmed)) {
+                            is AccountChange.NeedsDiscardConfirm -> {
+                                discardConfirmed = true
+                                accountNote = "${plural(change.unsaved, "change")} on this device could not be uploaded " +
+                                    "and would be lost. Tap again to sign out anyway."
+                            }
+                            AccountChange.SignedOut -> {
+                                discardConfirmed = false
+                                accountNote = "Signed out. This device's copy of the account's data was removed."
+                            }
+                            is AccountChange.SignedIn -> {
+                                discardConfirmed = false
+                                accountNote = if (change.sameUser) {
+                                    "Signed in as ${describeAccount(change.account)}. Your data now belongs to this account."
+                                } else {
+                                    "Signed in as ${describeAccount(change.account)}, an existing account. Sync to bring its data here."
+                                }
+                            }
+                            is AccountChange.Failed -> {
+                                discardConfirmed = false
+                                accountNote = change.message
+                            }
+                        }
+                    }
+                },
+                trailing = if (busy == Op.ACCOUNT) ({ RowStatus("Working…") }) else null
+            )
+        }
+
+        // ------------------------------------------------------------ Sync
+        Group("Sync") {
+            SettingsRow(
+                title = "Sync now",
+                subtitle = buildString {
+                    append(if (waiting == 0) "Everything is uploaded" else "${plural(waiting, "change")} waiting")
+                    if (heldBack > 0) append(" · ${plural(heldBack, "health reading")} kept on this device")
+                },
+                note = syncNote,
+                enabled = busy == null || busy == Op.SYNC,
+                onClick = {
+                    run(Op.SYNC, { syncNote = it }) {
+                        syncNote = when (val outcome = app.syncNow()) {
+                            is SyncOutcome.Synced -> "Uploaded ${outcome.uploaded}, downloaded ${outcome.downloaded}."
+                            SyncOutcome.NotSignedIn -> "Not signed in, so there is nothing to sync with."
+                            is SyncOutcome.Failed -> "Could not sync: ${outcome.message} Your changes are still queued."
+                        }
+                    }
+                },
+                trailing = if (busy == Op.SYNC) ({ RowStatus("Syncing…") }) else null
+            )
+        }
+
+        // ------------------------------------------------------------ Health
+        Group("Health") {
+            SettingsRow(
+                title = "Import from Health",
+                subtitle = "The last 7 days of steps, sleep and other readings",
+                note = healthNote,
+                enabled = busy == null || busy == Op.HEALTH,
+                onClick = {
+                    run(Op.HEALTH, { healthNote = it }) {
+                        val read = readHealth(days = 7)
+                        val result = HealthSync.apply(app.store, read.samples, app.now(), app.timeZone)
+                        app.changed()
+                        healthNote = buildString {
+                            append("${plural(read.samples.size, "reading")}, ${plural(result.logsWritten, "entry", "entries")} ")
+                            append("on ${plural(result.targetsTouched, "task")}")
+                            if (result.manualLogsReplaced > 0) append(", replacing ${result.manualLogsReplaced} entered by hand")
+                            append(".")
+                            read.message?.let { append(" $it") }
+                        }
+                    }
+                },
+                trailing = if (busy == Op.HEALTH) ({ RowStatus("Reading…") }) else null
+            )
+            SettingsRow(
+                title = "Upload health readings",
+                subtitle = if (app.healthUpload) "Readings sync with your account" else "Readings stay on this device",
+                trailing = { SageSwitch(checked = app.healthUpload, onCheckedChange = { app.healthUpload = it; app.changed() }) }
+            )
+        }
+
+        // ------------------------------------------------------------ Reminders
+        Group("Reminders") {
+            SettingsRow(
+                title = "Schedule reminders on this device",
+                subtitle = "Plans the next 7 days of reminders",
+                note = remindersNote,
+                enabled = busy == null || busy == Op.REMINDERS,
+                onClick = {
+                    run(Op.REMINDERS, { remindersNote = it }) {
+                        val now = app.nowLocal()
+                        val nowTime = now.hour.toString().padStart(2, '0') + ":" + now.minute.toString().padStart(2, '0')
+                        val planned = ReminderPlanner.plan(app.evaluator, now.date, nowTime, days = 7)
+                        remindersNote = scheduleReminders(planned)
+                    }
+                },
+                trailing = if (busy == Op.REMINDERS) ({ RowStatus("Scheduling…") }) else null
+            )
+        }
+
+        // ------------------------------------------------------------ Milo
+        Group("Milo") {
+            SettingsRow(
+                title = "How much Milo speaks",
+                subtitle = "${app.miloVoice.label()} · cloud: ${app.consent.label().lowercase()}",
+                onClick = { nav.push(Route.MiloSettings) }
+            )
+        }
+
+        // ------------------------------------------------------------ About
+        Group("About") {
+            SettingsRow(title = MellowInfo.APP_NAME, subtitle = "Version ${MellowInfo.VERSION} · ${currentPlatformName()}")
+            SettingsRow(title = "Developer tools", subtitle = "The test bench for Milo, sync and health", onClick = { nav.push(Route.Debug) })
+            SettingsRow(
+                title = if (resetArmed) "Tap again to reset" else "Reset demo data",
+                subtitle = if (resetArmed) "Replaces everything on this device with the demo plans" else "Start over with the sample plans",
+                note = resetNote,
+                enabled = busy == null,
+                onClick = {
+                    if (!resetArmed) {
+                        resetArmed = true
+                        resetNote = null
+                    } else {
+                        resetArmed = false
+                        resetNote = try {
+                            app.seedDemo()
+                            "Demo data restored."
+                        } catch (e: Throwable) {
+                            "That did not work: ${e.message}"
+                        }
+                    }
+                }
+            )
+        }
+    }
+}
+
+/** A section name with its rows. */
+@Composable
+private fun Group(title: String, content: @Composable () -> Unit) {
+    Column(Modifier.fillMaxWidth()) {
+        SectionLabel(title)
+        content()
+    }
+}
+
+@Composable
+fun MiloSettingsScreen() {
+    val app = LocalAppState.current
+    SceneSheetScaffold(Scene.HOME) {
+        SheetHeader(title = "How much Milo speaks up", kicker = "Settings · Milo")
+
+        Column(Modifier.fillMaxWidth()) {
+            ChoiceRow(
+                title = MiloVoice.ONLY_WHEN_ASKED.label(),
+                description = "Milo stays quiet on Home until you ask",
+                selected = app.miloVoice == MiloVoice.ONLY_WHEN_ASKED,
+                onSelect = { app.miloVoice = MiloVoice.ONLY_WHEN_ASKED }
+            )
+            ChoiceRow(
+                title = MiloVoice.A_LITTLE.label(),
+                description = "One thought at a time, beside Milo on Home",
+                selected = app.miloVoice == MiloVoice.A_LITTLE,
+                onSelect = { app.miloVoice = MiloVoice.A_LITTLE }
+            )
+            ChoiceRow(
+                title = MiloVoice.MORE.label(),
+                description = "Milo also speaks up after a log and as the week goes on",
+                selected = app.miloVoice == MiloVoice.MORE,
+                onSelect = { app.miloVoice = MiloVoice.MORE }
+            )
+        }
+
+        Column(Modifier.fillMaxWidth()) {
+            SectionLabel("Cloud")
+            ChoiceRow(
+                title = CloudConsent.ASK.label(),
+                description = "Milo answers on this device. Cloud features like Plan Builder ask first",
+                selected = app.consent == CloudConsent.ASK,
+                onSelect = { app.consent = CloudConsent.ASK }
+            )
+            ChoiceRow(
+                title = CloudConsent.ALWAYS.label(),
+                description = "Milo tries this device first and uses the cloud when it needs to",
+                selected = app.consent == CloudConsent.ALWAYS,
+                onSelect = { app.consent = CloudConsent.ALWAYS }
+            )
+            ChoiceRow(
+                title = CloudConsent.NEVER.label(),
+                description = "Nothing leaves this device. Plan Builder is switched off",
+                selected = app.consent == CloudConsent.NEVER,
+                onSelect = { app.consent = CloudConsent.NEVER }
+            )
+        }
+
+        Text(
+            "When Milo uses the cloud, your message and the parts of your plans it needs to answer are sent to " +
+                "Google's Gemini models through Firebase. When it answers on this device, nothing is sent anywhere.",
+            style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
+        )
+    }
+}
+
+@Composable
+fun DebugScreen() {
+    val app = LocalAppState.current
+    val nav = LocalNavigator.current
+    Box(Modifier.fillMaxSize().background(MellowColors.Cream).windowInsetsPadding(WindowInsets.safeDrawing)) {
+        Column(Modifier.fillMaxSize()) {
+            Row(
+                Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                GlassIconButton(MellowIcons.Back, "Back", { nav.pop() })
+                Text("Developer tools", style = MellowTheme.type.title)
+            }
+            DebugHarness(app, Modifier.weight(1f))
+        }
+    }
+}
