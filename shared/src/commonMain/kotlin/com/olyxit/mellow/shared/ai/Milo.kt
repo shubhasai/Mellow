@@ -238,7 +238,7 @@ class Milo(
                     "The on-device model isn't available right now, so nothing left your device. You can still log by hand."
                 InferenceException.Kind.RATE_LIMITED -> "Milo has hit today's cloud limit. Try again later, or log by hand."
                 InferenceException.Kind.OFFLINE -> "You're offline and this needs the cloud."
-                InferenceException.Kind.OTHER -> "Milo couldn't answer just now."
+                InferenceException.Kind.OTHER -> failureReply(e.message)
             }
             return MiloTurn(reply = text, error = e.message, estimatedPromptTokens = prompt.estimatedTokens)
         }
@@ -712,6 +712,25 @@ class Milo(
     fun undo(batchId: String? = null): UndoBatch? = executor.undo(now(), batchId)
 
     companion object {
+        /** Signs in a bridge error that the cloud model was slow or the connection dropped before it answered. */
+        private val NO_ANSWER_BACK = listOf(
+            "deadline", "timed out", "timeout", "did not answer within",
+            "load failed", "failed to fetch", "network connection was lost", "connection reset"
+        )
+
+        /**
+         * What Milo says when a cloud turn fails for a reason that is not offline, a limit or the
+         * on-device model. A slow or dropped reply is named as such, since trying again usually works.
+         */
+        internal fun failureReply(error: String?): String {
+            val text = error.orEmpty().lowercase()
+            return if (NO_ANSWER_BACK.any { it in text }) {
+                "The cloud model is busy and didn't answer in time. Nothing was changed. Try again in a moment."
+            } else {
+                "Milo couldn't get an answer just now. Nothing was changed. Try again in a moment."
+            }
+        }
+
         val THINKING_LEVELS = setOf("MINIMAL", "LOW", "MEDIUM", "HIGH")
         /** Shown in the history for a review answered from findings without a model. */
         const val LOCAL_LABEL = "On this device · from your logs"

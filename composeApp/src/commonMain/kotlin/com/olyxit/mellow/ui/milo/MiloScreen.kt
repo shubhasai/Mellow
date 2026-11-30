@@ -149,7 +149,7 @@ fun MiloScreen(
                 throw e
             } catch (e: Throwable) {
                 app.showMood(MiloEmotion.CONCERNED)
-                entry.failed = "Milo couldn't answer just now. Nothing was changed."
+                entry.failed = "Milo couldn't get an answer just now. Nothing was changed. Try again in a moment."
             }
         }
     }
