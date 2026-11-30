@@ -35,7 +35,12 @@ data class PromptRequest(
      */
     val findings: List<Finding> = emptyList(),
     /** This device can read health data, so Milo may connect a task to it. */
-    val healthAvailable: Boolean = false
+    val healthAvailable: Boolean = false,
+    /**
+     * Set on the on-device pipeline once the router has read the message: NEW or EDIT get
+     * instructions for only those actions ([NarrowPrompts]). Null keeps the full prompt.
+     */
+    val intent: TurnIntent? = null
 )
 
 data class BuiltPrompt(
@@ -177,7 +182,13 @@ object PromptBuilder {
         }
 
         val sb = StringBuilder()
-        sb.append(INSTRUCTIONS).append('\n')
+        sb.append(
+            when (request.intent) {
+                TurnIntent.NEW -> NarrowPrompts.NEW_INSTRUCTIONS
+                TurnIntent.EDIT -> NarrowPrompts.EDIT_INSTRUCTIONS
+                else -> INSTRUCTIONS
+            }
+        ).append('\n')
         if (request.healthAvailable) sb.append(HEALTH_RULE).append('\n')
         if (request.draft.isNotEmpty()) {
             sb.append(REVISE_INSTRUCTIONS).append('\n')
@@ -214,7 +225,8 @@ object PromptBuilder {
                 }
             }
         } else {
-            val listed = if (request.deep) {
+            val listed = if (request.deep || request.intent == TurnIntent.NEW) {
+                // Something new only needs what it could go under, not today's progress.
                 evaluator.targets.filter { it.parentId == null && it.status != TargetStatus.ARCHIVED }
             } else {
                 evaluator.targets.filter { target ->
@@ -227,7 +239,13 @@ object PromptBuilder {
                 val named = evaluator.targets.filter { it.status != TargetStatus.ARCHIVED && it !in base && namedIn(request.userMessage, it.title) }
                 base + named
             }.take(shape.maxLines)
-            sb.append(if (request.deep) "Existing top-level targets (avoid duplicating them):\n" else "Targets due today (alias | title | progress | status):\n")
+            sb.append(
+                when {
+                    request.deep -> "Existing top-level targets (avoid duplicating them):\n"
+                    request.intent == TurnIntent.NEW -> "Existing targets (alias | title | progress | status):\n"
+                    else -> "Targets due today (alias | title | progress | status):\n"
+                }
+            )
             if (listed.isEmpty()) sb.append("(none)\n")
             listed.forEach { sb.append(line(evaluator, it, alias(it), request.today)).append('\n') }
         }
@@ -271,7 +289,7 @@ object PromptBuilder {
      * far more reliably from a meaningful word than from an opaque "t3". Null when the title has
      * nothing usable or would look like a draft or log ref.
      */
-    private fun slug(title: String): String? {
+    internal fun slug(title: String): String? {
         val words = title.lowercase().split(Regex("[^\\p{L}\\p{N}]+")).filter { it.isNotEmpty() }
         val text = words.joinToString("_").take(MAX_ALIAS_LENGTH).trimEnd('_')
         return text.takeIf { it.isNotEmpty() && !RESERVED_ALIAS.matches(it) }
@@ -331,6 +349,6 @@ object PromptBuilder {
         }
     }
 
-    private fun number(value: Double): String =
+    internal fun number(value: Double): String =
         if (value == value.toLong().toDouble()) value.toLong().toString() else value.toString()
 }

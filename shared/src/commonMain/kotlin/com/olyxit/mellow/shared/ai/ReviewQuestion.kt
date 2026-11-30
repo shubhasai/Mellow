@@ -111,6 +111,8 @@ object ReviewQuestion {
         val text = normalise(message).replace("?", "")
         if (text.isEmpty() || isInstruction(text)) return null
         if (AMOUNT_PATTERNS.none { it.containsMatchIn(text) }) return null
+        // "How many tasks do I have left" asks what is left today, not for a sum.
+        if (TASK_WORD.containsMatchIn(text) && (LEFT_STRONG.containsMatchIn(text) || LEFT_WEAK.containsMatchIn(text))) return null
         return when {
             "today" in text -> LogRange.TODAY
             "yesterday" in text -> LogRange.YESTERDAY
@@ -141,6 +143,62 @@ object ReviewQuestion {
         "week", "month", "today", "yesterday", "tell", "me", "what", "whats", "what's", "is", "was", "on", "for", "the", "my", "so",
         "a", "an", "of", "show", "been", "all", "it", "time", "days", "last", "put", "altogether", "overall", "can", "could", "you", "done", "doing", "get", "got", "make", "made", "up", "to"
     )
+
+    /**
+     * A question about what is still to do today: "what's left", "anything pending", "my tasks
+     * for today?", "show my task", "what do I have today", and the romanised Hindi people type
+     * ("kuch bacha hai", "aaj kya karna hai", "kya baaki hai", "aaj ka kaam"). False for a log, a
+     * change, a statement ("I finished my tasks"), and anything the logs, amount or review
+     * questions already cover. When unsure it is false, and the model answers as before.
+     */
+    fun leftTodayRequest(message: String): Boolean {
+        val text = normalise(message).replace("?", " ").trim().replace(Regex("\\s+"), " ")
+        if (text.isEmpty() || isInstruction(text)) return false
+        if (logsRequest(message) != null || amountRequest(message) != null || matches(message)) return false
+        val words = meaningful(text)
+        if (words.isEmpty() || words.size > 12) return false
+        val asked = '?' in message || TODAY_QUESTION.containsMatchIn(text)
+        // "I finished my tasks", "I still have two left": telling, not asking.
+        if (words.first() in STATEMENT_STARTS && !asked) return false
+        if (words.any { it in CHANGE_WORDS } || "how much" in text || words.any { it in LogSubjects.MONEY_WORDS }) return false
+        // "When is it due", "why is it pending", "how many days left": some other question.
+        if (words.any { it in OTHER_QUESTIONS } || ("how" in words && "how many" !in text)) return false
+        val today = TODAY_WORD.containsMatchIn(text)
+        val task = TASK_WORD.containsMatchIn(text)
+        return when {
+            LEFT_STRONG.containsMatchIn(text) || TO_DO_HINDI.containsMatchIn(text) -> today || task || asked
+            LEFT_WEAK.containsMatchIn(text) -> asked && words.none { it in SPAN_WORDS } && (today || task || words.size <= 5)
+            WHATS_ON.containsMatchIn(text) -> today
+            // A plain "my tasks for today?", "show my task", "aaj ka kaam".
+            task -> (today || MY.containsMatchIn(text)) && (asked || words.size <= 5) &&
+                words.size <= 7 && words.none { it in ADVICE_WORDS }
+            else -> false
+        }
+    }
+
+    private val TODAY_WORD = Regex("\\b(today|todays|today's|tonight|aaj|abhi)\\b")
+    private val TASK_WORD = Regex("\\b(tasks?|todos?|to dos?|chores|agenda|plans?|schedule|kaam|kam)\\b")
+    private val MY = Regex("\\b(my|mere|mera|meri)\\b")
+    /** Words that mean still to do, whatever else the question says. */
+    private val LEFT_STRONG = Regex(
+        "\\b(pending|remaining|outstanding|unfinished|undone|incomplete|not done|not yet done|yet to do|still to do|" +
+            "still have to|still need to|bacha|bachaa|bache|bachi|baki|baaki|baqi|bakee)\\b"
+    )
+    /** "Karna hai": has to be done. */
+    private val TO_DO_HINDI = Regex("\\b(karna|karne|krna|krne) (hai|he|h|hain)\\b")
+    /** Words that mean still to do only in a question about today or tasks ("turn left" is not one). */
+    private val LEFT_WEAK = Regex("\\b(left|due|remain|remains|to do|todo|have to do|need to do|got to do)\\b")
+    private val WHATS_ON = Regex("\\b(what|whats|what's)( is)? on\\b|\\b(what|whats|what's) (do i have|have i got|i have|i got)\\b")
+    private val TODAY_QUESTION = Regex(
+        "\\b(what|whats|what's|which|anything|any|show|tell|list|give|see|check|how many|is there|are there|" +
+            "kya|kuch|kitna|kitne|kaun|kaunsa|konsa|batao|bata|dikhao|dikha)\\b"
+    )
+    private val STATEMENT_STARTS = setOf("i", "i've", "ive", "im", "i'm", "we", "mujhe", "maine", "mai", "main")
+    /** A change named anywhere, as Hinglish puts the verb late ("aaj gym add karna hai"). */
+    private val CHANGE_WORDS = setOf("add", "create", "delete", "remove", "mark", "tick", "rename", "kardo", "karo", "daalo", "dalo", "likho", "hatao")
+    private val OTHER_QUESTIONS = setOf("when", "where", "why", "kab", "kyun", "kyu")
+    private val SPAN_WORDS = setOf("day", "days", "week", "weeks", "month", "months", "hour", "hours", "minutes", "until", "till")
+    private val ADVICE_WORDS = setOf("how", "why", "should", "could", "would", "best", "way", "help", "idea", "ideas", "tips", "organize", "organise")
 
     /** "Show me all logs": lift the usual cap. */
     fun wantsAll(message: String): Boolean = Regex("\\ball\\b|\\bevery\\b").containsMatchIn(normalise(message))

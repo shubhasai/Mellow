@@ -137,9 +137,10 @@ async function onDeviceAvailability() {
   }
 }
 
-function modelFor(mode, cloudModel, responseJsonSchema, thinking) {
-  // The schema is part of the key: it lists the target aliases of the current prompt.
-  const key = `${mode}|${cloudModel}|${thinking ?? ""}|${responseJsonSchema ?? ""}`;
+function modelFor(mode, cloudModel, responseJsonSchema, thinking, plainText) {
+  // The schema is part of the key: it lists the target aliases of the current prompt. A plain-text
+  // request (Milo's router and chat answers) has no schema and no JSON mime type.
+  const key = `${mode}|${cloudModel}|${thinking ?? ""}|${plainText ? "plain" : (responseJsonSchema ?? "")}`;
   let model = state.models.get(key);
   if (!model) {
     const { InferenceMode, getGenerativeModel } = state.sdk;
@@ -150,14 +151,14 @@ function modelFor(mode, cloudModel, responseJsonSchema, thinking) {
     }[mode];
     if (!sdkMode) throw new Error(`Unknown inference mode ${mode}`);
 
-    const generationConfig = { responseMimeType: "application/json" };
+    const generationConfig = plainText ? {} : { responseMimeType: "application/json" };
     // How hard the cloud model thinks (MINIMAL, LOW, MEDIUM, HIGH); absent means its default.
     if (thinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
     const params = {
       mode: sdkMode,
       inCloudParams: { model: cloudModel, generationConfig },
     };
-    if (responseJsonSchema) {
+    if (responseJsonSchema && !plainText) {
       try {
         params.onDeviceParams = { promptOptions: { responseConstraint: JSON.parse(responseJsonSchema) } };
       } catch (e) {
@@ -203,7 +204,7 @@ async function generate(requestJson) {
     request = JSON.parse(requestJson);
     await init();
     console.info(`[mellow] generate start: mode=${request.mode}, prompt=${request.prompt.length} chars`);
-    const model = modelFor(request.mode, request.cloudModel, request.responseJsonSchema, request.thinking);
+    const model = modelFor(request.mode, request.cloudModel, request.responseJsonSchema, request.thinking, request.plainText === true);
     const result = await withTimeout(
       model.generateContent(request.prompt),
       request.mode === "ONLY_IN_CLOUD" ? CLOUD_TIMEOUT_MS : GENERATE_TIMEOUT_MS,

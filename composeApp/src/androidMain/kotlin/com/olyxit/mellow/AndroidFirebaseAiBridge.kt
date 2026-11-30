@@ -29,7 +29,7 @@ import kotlinx.coroutines.withTimeout
 class AndroidFirebaseAiBridge : InferenceBridge {
 
     override suspend fun generate(request: InferenceRequest): InferenceResult {
-        val model = modelFor(request.mode, request.cloudModel, request.thinking)
+        val model = modelFor(request.mode, request.cloudModel, request.thinking, request.plainText)
         val timeoutMs = if (request.mode == InferenceMode.ONLY_IN_CLOUD) CLOUD_TIMEOUT_MS else GENERATE_TIMEOUT_MS
         val started = System.currentTimeMillis()
         try {
@@ -72,8 +72,9 @@ class AndroidFirebaseAiBridge : InferenceBridge {
 
         private val models = HashMap<String, GenerativeModel>()
 
-        private fun modelFor(mode: InferenceMode, cloudModel: String, thinking: String? = null): GenerativeModel = synchronized(models) {
-            models.getOrPut("$mode|$cloudModel|${thinking.orEmpty()}") {
+        /** [plainText]: Milo's router and chat answers, which are free text rather than its JSON reply. */
+        private fun modelFor(mode: InferenceMode, cloudModel: String, thinking: String? = null, plainText: Boolean = false): GenerativeModel = synchronized(models) {
+            models.getOrPut("$mode|$cloudModel|${thinking.orEmpty()}|${if (plainText) "plain" else "json"}") {
                 val level = when (thinking) {
                     "MINIMAL" -> ThinkingLevel.MINIMAL
                     "LOW" -> ThinkingLevel.LOW
@@ -89,7 +90,7 @@ class AndroidFirebaseAiBridge : InferenceBridge {
                 Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
                     modelName = cloudModel,
                     generationConfig = generationConfig {
-                        responseMimeType = "application/json"
+                        if (!plainText) responseMimeType = "application/json"
                         if (level != null) thinkingConfig = thinkingConfig { thinkingLevel = level }
                     },
                     onDeviceConfig = OnDeviceConfig(mode = sdkMode)

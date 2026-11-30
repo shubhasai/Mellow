@@ -2,13 +2,13 @@ package com.olyxit.mellow.ui.home
 
 import com.olyxit.mellow.shared.engine.EvaluationResult
 import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.engine.TodayPlan
 import com.olyxit.mellow.shared.model.Aggregation
 import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.PeriodStatus
 import com.olyxit.mellow.shared.model.RecurrenceType
 import com.olyxit.mellow.shared.model.RollupMode
 import com.olyxit.mellow.shared.model.Target
-import com.olyxit.mellow.shared.model.TargetStatus
 import com.olyxit.mellow.shared.model.TrackingMode
 import com.olyxit.mellow.ui.AppState
 import com.olyxit.mellow.ui.amount
@@ -92,111 +92,58 @@ fun hhmm(now: LocalDateTime): String =
 /**
  * Works out what is due [today] at [nowHhmm] ("HH:mm"). Pure: reads only [evaluator].
  *
- * - Only ACTIVE targets that are due today (and whose parents are ACTIVE).
- * - A done target whose window spans several days and that got nothing logged today is left
- *   out: there is nothing to do about it today.
- * - A plan with due parts is one row that opens it. When it has exactly one due part, that
- *   part is shown instead when it is a plan too (Gym Plan → Pull Day). Parts with reminder times (medications) are
- *   listed per reminder slot at their time; their parent gets no row of its own.
+ * Which rows there are, and whether each is done and counts, comes from [TodayPlan.rows], the
+ * same rules Milo answers "what is left today" from. This only words them and picks the action.
  */
 fun buildToday(evaluator: TargetEvaluator, today: LocalDate, nowHhmm: String): TodayModel {
-    val rows = ArrayList<TodayItem>()
-
-    fun eval(t: Target) = evaluator.evaluate(t.id, today)
-
-    fun isDue(t: Target, ev: EvaluationResult) =
-        t.status == TargetStatus.ACTIVE && ev.isDueOnDate && ev.status != PeriodStatus.NOT_DUE
-
-    fun loggedToday(id: String, guard: Int = 0): Boolean =
-        evaluator.logsFor(id).any { it.localDate == today } ||
-            (guard < 16 && evaluator.childrenOf(id).any { loggedToday(it.id, guard + 1) })
-
-    fun visible(t: Target, ev: EvaluationResult): Boolean {
-        if (!isDue(t, ev)) return false
-        val multiDay = ev.windowStart != ev.windowEnd
-        return !(isDoneStatus(ev.status) && multiDay && !loggedToday(t.id))
-    }
-
-    fun leaf(t: Target, ev: EvaluationResult, context: String?) {
-        val manual = t.dataSource == DataSource.MANUAL
-        val counts = countsTowardsToday(t)
-        val done = isDoneStatus(ev.status)
-        if (t.reminderTimes.isNotEmpty() && manual) {
-            t.reminderTimes.distinct().sorted().forEach { slot ->
-                val slotLogged = evaluator.logsFor(t.id).any { it.localDate == today && it.slot == slot }
-                val slotDone = slotLogged || done
+    val rows = TodayPlan.rows(evaluator, today).map { r ->
+        val t = r.target
+        val ev = r.result
+        val slot = r.slot
+        when {
+            slot != null -> {
                 val action = when {
-                    slotLogged -> TodayAction.SLOT_UNTICK
-                    slotDone -> TodayAction.OPEN
+                    r.slotLogged -> TodayAction.SLOT_UNTICK
+                    r.done -> TodayAction.OPEN
                     else -> TodayAction.SLOT_TICK
                 }
                 val detail = if (ev.isOverdue) overdueText(t, today) else clockLabel(slot)
-                rows += TodayItem(
+                TodayItem(
                     key = "${t.id}|$slot", target = t, result = ev, slot = slot,
-                    subtitle = detail, detail = detail, action = action, done = slotDone,
-                    overdue = ev.isOverdue && !slotDone, counts = counts, isGroup = false
+                    subtitle = detail, detail = detail, action = action, done = r.done,
+                    overdue = r.overdue, counts = r.counts, isGroup = false
                 )
             }
-            return
-        }
-        val detail = leafDetail(t, ev, today, context)
-        val action = when {
-            !manual -> TodayAction.OPEN
-            t.trackingMode == TrackingMode.CHECKLIST ->
-                when {
-                    !done -> TodayAction.TICK
-                    evaluator.logsFor(t.id).any { it.localDate == today } -> TodayAction.UNTICK
-                    else -> TodayAction.OPEN
+            r.isGroup -> {
+                val detail = groupDetail(t, ev, r.dueParts)
+                TodayItem(
+                    key = t.id, target = t, result = ev, slot = null,
+                    subtitle = withContext(r.context, detail), detail = detail, action = TodayAction.OPEN,
+                    done = r.done, overdue = r.overdue, counts = r.counts, isGroup = true
+                )
+            }
+            else -> {
+                val detail = leafDetail(t, ev, today, r.context)
+                val action = when {
+                    t.dataSource != DataSource.MANUAL -> TodayAction.OPEN
+                    t.trackingMode == TrackingMode.CHECKLIST ->
+                        when {
+                            !r.done -> TodayAction.TICK
+                            evaluator.logsFor(t.id).any { it.localDate == today } -> TodayAction.UNTICK
+                            else -> TodayAction.OPEN
+                        }
+                    r.done -> TodayAction.OPEN
+                    isSimpleCount(t) -> TodayAction.PLUS_ONE
+                    else -> TodayAction.ADD_AMOUNT
                 }
-            done -> TodayAction.OPEN
-            isSimpleCount(t) -> TodayAction.PLUS_ONE
-            else -> TodayAction.ADD_AMOUNT
-        }
-        rows += TodayItem(
-            key = t.id, target = t, result = ev, slot = null,
-            subtitle = withContext(context, detail), detail = detail, action = action, done = done,
-            overdue = ev.isOverdue, counts = counts, isGroup = false
-        )
-    }
-
-    fun group(t: Target, ev: EvaluationResult, dueKids: List<Pair<Target, EvaluationResult>>, context: String?) {
-        val detail = groupDetail(t, ev, dueKids)
-        rows += TodayItem(
-            key = t.id, target = t, result = ev, slot = null,
-            subtitle = withContext(context, detail), detail = detail, action = TodayAction.OPEN,
-            done = isDoneStatus(ev.status), overdue = ev.isOverdue,
-            counts = countsTowardsToday(t), isGroup = true
-        )
-    }
-
-    fun visit(t: Target, context: String?, depth: Int) {
-        if (depth > 12) return
-        val ev = eval(t)
-        if (!visible(t, ev)) return
-        val children = evaluator.childrenOf(t.id)
-        if (children.isEmpty()) {
-            leaf(t, ev, context)
-            return
-        }
-        val dueKids = children.map { it to eval(it) }.filter { (c, cev) -> isDue(c, cev) }
-        val (slotKids, rest) = dueKids.partition { (c, _) ->
-            c.reminderTimes.isNotEmpty() && evaluator.childrenOf(c.id).isEmpty()
-        }
-        slotKids.forEach { (c, cev) -> if (visible(c, cev)) leaf(c, cev, t.title) }
-        when {
-            rest.isEmpty() -> if (slotKids.isEmpty() && ev.isOverdue) group(t, ev, dueKids, context)
-            // A plan whose only due part is itself a plan (Gym Plan → Pull Day): show that part.
-            rest.size == 1 && slotKids.isEmpty() && evaluator.childrenOf(rest[0].first.id).isNotEmpty() ->
-                visit(rest[0].first, t.title, depth + 1)
-            else -> group(t, ev, rest, context)
+                TodayItem(
+                    key = t.id, target = t, result = ev, slot = null,
+                    subtitle = withContext(r.context, detail), detail = detail, action = action, done = r.done,
+                    overdue = r.overdue, counts = r.counts, isGroup = false
+                )
+            }
         }
     }
-
-    evaluator.targets
-        .filter { t -> t.parentId == null || evaluator.target(t.parentId!!) == null }
-        .sortedBy { it.sortOrder }
-        .forEach { visit(it, null, 0) }
-
     return arrange(rows, nowHhmm)
 }
 
@@ -259,14 +206,7 @@ fun runTodayAction(app: AppState, nav: Navigator, item: TodayItem) {
 
 // ------------------------------------------------------------------ rules and copy
 
-internal fun isDoneStatus(s: PeriodStatus) = s == PeriodStatus.COMPLETED || s == PeriodStatus.ON_TRACK
-
-/** Limits (STAY_UNDER) and open-ended counted goals (a ONCE target with no deadline) are not to-dos. */
-private fun countsTowardsToday(t: Target): Boolean = when {
-    t.trackingMode == TrackingMode.STAY_UNDER -> false
-    t.recurrence.type == RecurrenceType.ONCE && t.endDate == null && t.trackingMode != TrackingMode.CHECKLIST -> false
-    else -> true
-}
+internal fun isDoneStatus(s: PeriodStatus) = TodayPlan.isDone(s)
 
 /** A small whole-number goal, whatever its unit: tapping logs +1 instead of opening the amount screen. */
 internal fun isSimpleCount(t: Target): Boolean {

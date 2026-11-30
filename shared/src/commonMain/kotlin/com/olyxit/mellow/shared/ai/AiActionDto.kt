@@ -23,7 +23,9 @@ data class AiResponse(
     val reply: String = "",
     val actions: List<AiActionDto> = emptyList(),
     /** Optional: a [com.olyxit.mellow.shared.model.MiloEmotion] name for how Milo looks saying it. */
-    val mood: String? = null
+    val mood: String? = null,
+    /** What the model heard the user say, one phrase per thing; used to name what had no task. */
+    val mentions: List<String> = emptyList()
 )
 
 @Serializable
@@ -102,7 +104,11 @@ object AiResponseParser {
         decodeEnumsCaseInsensitive = true
     }
 
-    fun parse(text: String): ParsedResponse {
+    /**
+     * [dropBlanks]: read fields a model filled with nothing as not given (the on-device pipeline,
+     * whose JSON is not always constrained). Off for every other caller, so they read as before.
+     */
+    fun parse(text: String, dropBlanks: Boolean = false): ParsedResponse {
         val start = text.indexOf('{')
         val end = text.lastIndexOf('}')
         if (start < 0 || end <= start) return ParsedResponse(AiResponse(reply = text.trim()), 0)
@@ -113,19 +119,47 @@ object AiResponseParser {
         val reply = (root["reply"] as? JsonPrimitive)?.takeIf { it.isString }?.content.orEmpty()
         val rawActions = (root["actions"] as? JsonArray).orEmpty()
         val actions = rawActions.mapNotNull { element ->
-            runCatching { json.decodeFromJsonElement<AiActionDto>(normalise(element)) }.getOrNull()
+            val normal = normalise(element, dropBlanks)
+            decode(normal) ?: if (dropBlanks) salvage(normal) else null
         }
         val mood = (root["mood"] as? JsonPrimitive)?.takeIf { it.isString }?.content
-        return ParsedResponse(AiResponse(reply, actions, mood), rawActions.size - actions.size)
+        val mentions = (root["mentions"] as? JsonArray).orEmpty()
+            .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content?.trim()?.takeIf(String::isNotEmpty) }
+        return ParsedResponse(AiResponse(reply, actions, mood, mentions), rawActions.size - actions.size)
     }
+
+    private fun decode(element: kotlinx.serialization.json.JsonElement): AiActionDto? =
+        runCatching { json.decodeFromJsonElement<AiActionDto>(element) }.getOrNull()
+
+    /**
+     * One field of the wrong shape ("daysOfWeek": "MONDAY..SUNDAY") costs that field, not the
+     * whole action: the first single field whose removal makes the action readable is dropped.
+     */
+    private fun salvage(element: kotlinx.serialization.json.JsonElement): AiActionDto? {
+        val obj = element as? JsonObject ?: return null
+        val draft = obj["draft"] as? JsonObject
+        val tries = obj.keys.filter { it != "type" && it != "draft" }.map { JsonObject(obj - it) } +
+            draft?.keys.orEmpty().map { JsonObject(obj + ("draft" to JsonObject(draft!! - it))) }
+        return tries.firstNotNullOfOrNull(::decode)
+    }
+
+    /**
+     * Drops fields a model filled with nothing ("durationDays": [], "details": ""), here and in the
+     * draft: each means "not given", and a wrong type would otherwise cost the whole action.
+     */
+    private fun withoutBlanks(obj: JsonObject): JsonObject = JsonObject(
+        obj.filterValues { v ->
+            !(v is JsonArray && v.isEmpty()) && !(v is JsonPrimitive && v.isString && v.content.isBlank()) && v !is kotlinx.serialization.json.JsonNull
+        }.mapValues { (k, v) -> if (k == "draft" && v is JsonObject) withoutBlanks(v) else v }
+    )
 
     /**
      * Models without constrained output sometimes write metrics as one object instead of a list:
      * `{"key":"reps","value":12}` or `{"reps":12}`. Accept both rather than drop the action.
      */
-    private fun normalise(action: kotlinx.serialization.json.JsonElement): kotlinx.serialization.json.JsonElement {
-        val obj = action as? JsonObject ?: return action
-        val metrics = obj["metrics"] as? JsonObject ?: return action
+    private fun normalise(action: kotlinx.serialization.json.JsonElement, dropBlanks: Boolean): kotlinx.serialization.json.JsonElement {
+        val obj = (action as? JsonObject)?.let { if (dropBlanks) withoutBlanks(it) else it } ?: return action
+        val metrics = obj["metrics"] as? JsonObject ?: return obj
         val list = if (metrics.containsKey("key") && metrics.containsKey("value")) {
             listOf(metrics)
         } else {

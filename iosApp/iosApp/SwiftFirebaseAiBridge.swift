@@ -78,7 +78,7 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
 
   // MARK: IosNativeServices
 
-  func generate(mode: String, cloudModel: String, prompt: String, thinking: String?,
+  func generate(mode: String, cloudModel: String, prompt: String, thinking: String?, plainText: Bool,
                 onDone: @escaping (String?, String?, String?, String?) -> Void) {
     guard firebaseReady else {
       onDone(nil, nil, "OTHER", "Firebase is not configured: add GoogleService-Info.plist.")
@@ -96,7 +96,8 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
           // How hard the cloud model thinks. It only reaches Gemini; the on-device model ignores it.
           let options = Self.options(thinking: thinking)
           #if canImport(FoundationModels)
-            if #available(iOS 26.0, *) {
+            // A plain-text request (Milo's router and chat answers) skips guided generation.
+            if !plainText, #available(iOS 26.0, *) {
               // Guided generation: the model can only produce Milo's reply shape. The prompt
               // already describes every field, so the schema is not repeated in it.
               do {

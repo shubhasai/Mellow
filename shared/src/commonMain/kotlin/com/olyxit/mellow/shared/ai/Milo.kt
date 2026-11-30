@@ -35,7 +35,12 @@ data class InferenceRequest(
     /** JSON Schema for the reply, for engines that support constrained output. */
     val responseJsonSchema: String = AiSchema.RESPONSE_JSON_SCHEMA,
     /** Thinking level for the cloud model (MINIMAL, LOW, MEDIUM, HIGH), or null for its default. */
-    val thinking: String? = null
+    val thinking: String? = null,
+    /**
+     * Ask for plain text instead of Milo's JSON reply: no guided generation, no JSON mime type and
+     * no response constraint. [responseJsonSchema] is ignored when set.
+     */
+    val plainText: Boolean = false
 )
 
 data class InferenceResult(
@@ -90,7 +95,9 @@ data class MiloTurn(
     /** Actions whose target was not clear: the user picks one option, or none. */
     val choices: List<Choice> = emptyList(),
     /** This turn answered the open question of the earlier exchange with this history id. */
-    val answersChoiceOf: String? = null
+    val answersChoiceOf: String? = null,
+    /** For a "what is left today" question: what is still to do, timed ones first. */
+    val dayLines: List<DayLine> = emptyList()
 )
 
 /** A look-back worked out before any model is involved. */
@@ -103,7 +110,10 @@ private class LookBack(
     /** The X of "logs for X", so "more" keeps to it. */
     val logSubject: String? = null,
     /** Set when the answer is always made here, whatever the route ("more", "every task", logs). */
-    val localReply: String? = null
+    val localReply: String? = null,
+    /** For "what is left today": the lines on the card, and how many came before them. */
+    val dayLines: List<DayLine> = emptyList(),
+    val dayOffset: Int = 0
 )
 
 /**
@@ -134,7 +144,10 @@ class Milo(
     private class OpenChoice(val historyId: String, val choices: List<Choice>)
     private val openChoices = HashMap<String, OpenChoice>()
 
-    /** A bare logging verb ("I spent") still waiting for what and how much, per thread. */
+    /**
+     * Per thread, a message still waiting for what and how much: a bare logging verb ("I spent"),
+     * or a log that had no amount. The next message that supplies one is read together with it.
+     */
     private val pendingVerbs = HashMap<String, String>()
 
     private fun today(at: Instant): LocalDate = at.toLocalDateTime(timeZone).date
@@ -160,7 +173,7 @@ class Milo(
         val threadKey = if (scope == ChatScope.TARGET_SCOPED) "target:$targetId" else "global"
         val waiting = if (deep || revising.isNotEmpty()) null else pendingVerbs.remove(threadKey)
         if (waiting != null && completesVerb(message)) {
-            return send("I $waiting ${message.trim()}", scope, targetId, deep, revising, allowCloudOnce)
+            return send("$waiting ${message.trim()}", scope, targetId, deep, revising, allowCloudOnce)
         }
 
         val turnConsent = if (allowCloudOnce && consent == CloudConsent.ASK) CloudConsent.ALWAYS else consent
@@ -198,6 +211,12 @@ class Milo(
             val block = decision.blocked ?: RouteBlock.NEEDS_CONNECTION
             return MiloTurn(reply = HybridRouter.blockedMessage(block, deep), blocked = block)
         }
+        // A turn that may run on the small on-device model: route first, then one short prompt
+        // for that job, and check what comes back before anything is applied. The cloud model,
+        // Plan Builder and draft changes keep the one full prompt below.
+        if (!deep && revising.isEmpty() && mode != InferenceMode.ONLY_IN_CLOUD) {
+            return sendNarrow(message, scope, targetId, mode, decision, evaluator, today, at, historyKey, history)
+        }
         val findings = lookBack?.findings.orEmpty()
         // The draft as it stands: later writes to the same target win, removed parts are gone.
         val draftTargets = LinkedHashMap<String, com.olyxit.mellow.shared.model.Target>()
@@ -233,14 +252,7 @@ class Milo(
             // A review can still be answered from the findings alone.
             if (lookBack != null) return answerLocally(message, lookBack, composeReview(lookBack.findings), historyKey, history, at, LOCAL_NOTE)
             if (e !is InferenceException) throw e
-            val text = when (e.kind) {
-                InferenceException.Kind.ON_DEVICE_UNAVAILABLE ->
-                    "The on-device model isn't available right now, so nothing left your device. You can still log by hand."
-                InferenceException.Kind.RATE_LIMITED -> "Milo has hit today's cloud limit. Try again later, or log by hand."
-                InferenceException.Kind.OFFLINE -> "You're offline and this needs the cloud."
-                InferenceException.Kind.OTHER -> failureReply(e.message)
-            }
-            return MiloTurn(reply = text, error = e.message, estimatedPromptTokens = prompt.estimatedTokens)
+            return MiloTurn(reply = errorReply(e), error = e.message, estimatedPromptTokens = prompt.estimatedTokens)
         }
 
         val parsed = AiResponseParser.parse(result.text)
@@ -322,6 +334,295 @@ class Milo(
         )
     }
 
+    private fun errorReply(e: InferenceException): String = when (e.kind) {
+        InferenceException.Kind.ON_DEVICE_UNAVAILABLE ->
+            "The on-device model isn't available right now, so nothing left your device. You can still log by hand."
+        InferenceException.Kind.RATE_LIMITED -> "Milo has hit today's cloud limit. Try again later, or log by hand."
+        InferenceException.Kind.OFFLINE -> "You're offline and this needs the cloud."
+        InferenceException.Kind.OTHER -> failureReply(e.message)
+    }
+
+    /** One call, falling back once to the stand-in model when the cloud model's quota is used up. */
+    private suspend fun generate(request: InferenceRequest): InferenceResult = try {
+        bridge.generate(request)
+    } catch (e: InferenceException) {
+        if (e.kind == InferenceException.Kind.RATE_LIMITED && config.fastModel != request.cloudModel) {
+            bridge.generate(request.copy(cloudModel = config.fastModel, thinking = null))
+        } else {
+            throw e
+        }
+    }
+
+    /**
+     * The on-device pipeline: the small model proposes, the app checks.
+     * 1. A router call reads the message as CHAT, ASK, LOG, NEW or EDIT; anything else is CHAT.
+     * 2. One short prompt for that job. CHAT and ASK get plain text and can never change anything;
+     *    ASK answers only from facts worked out here. LOG, NEW and EDIT get Milo's JSON shape with
+     *    only their own actions.
+     * 3. [TurnVerifier] drops what the model was not shown or the user did not say before the
+     *    executor plans anything, and the reply never claims more than what landed.
+     */
+    private suspend fun sendNarrow(
+        message: String,
+        scope: ChatScope,
+        targetId: String?,
+        mode: InferenceMode,
+        decision: RouteDecision,
+        evaluator: TargetEvaluator,
+        today: LocalDate,
+        at: Instant,
+        historyKey: String,
+        history: ArrayDeque<ChatTurn>
+    ): MiloTurn {
+        val scopeId = targetId?.takeIf { scope == ChatScope.TARGET_SCOPED && evaluator.target(it) != null }
+        val cloudModel = decision.cloudModel
+        val thinking = config.cloudThinking.trim().uppercase().takeIf { it in THINKING_LEVELS }
+        val sources = ArrayList<InferenceSource>()
+        val raw = StringBuilder()
+        var tokens = 0
+        suspend fun call(request: InferenceRequest): InferenceResult {
+            tokens += PromptBuilder.estimateTokens(request.prompt)
+            return generate(request).also { sources += it.source; raw.append(it.text).append('\n') }
+        }
+
+        try {
+            // A one-word answer needs little thought, wherever it runs.
+            val routed = call(InferenceRequest(mode, cloudModel, NarrowPrompts.router(message), thinking = thinking?.let { "LOW" }, plainText = true))
+            val intent = TurnIntent.parse(routed.text)
+            raw.insert(0, "[router] ")
+            return when (intent) {
+                TurnIntent.CHAT -> {
+                    // A refusal or a slip here costs nothing: nothing can change on this path.
+                    val answer = callOrNull { call(InferenceRequest(mode, cloudModel, NarrowPrompts.chat(message), thinking = thinking, plainText = true)) }
+                    val reply = TurnVerifier.cleanReply(answer?.text.orEmpty()).ifBlank { CHAT_FALLBACK }
+                    narrowTurn(message, reply, intent, sources, historyKey, history, at, raw, tokens, setAside = false)
+                }
+                TurnIntent.ASK -> {
+                    val facts = AskFactsBuilder.build(evaluator, at.toLocalDateTime(timeZone), message, scopeId)
+                    // The facts can answer on their own when the model does not (a guardrail, a timeout).
+                    val answer = callOrNull { call(InferenceRequest(mode, cloudModel, NarrowPrompts.ask(facts, message), thinking = thinking, plainText = true)) }
+                    val words = TurnVerifier.cleanReply(answer?.text.orEmpty())
+                    // A count or a time the facts do not give is a slip: say the facts instead.
+                    val grounded = TurnVerifier.askGrounded(words, facts, message)
+                    narrowTurn(message, if (grounded) words else facts.fallback, intent, sources, historyKey, history, at, raw, tokens, setAside = !grounded)
+                }
+                TurnIntent.LOG, TurnIntent.NEW, TurnIntent.EDIT ->
+                    narrowAction(message, intent, scope, targetId, scopeId, mode, cloudModel, thinking, decision, evaluator, today, at, historyKey, history, ::call, sources, raw)
+                        .let { it.copy(estimatedPromptTokens = tokens) }
+            }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (e !is InferenceException) throw e
+            return MiloTurn(reply = errorReply(e), error = e.message, estimatedPromptTokens = tokens)
+        }
+    }
+
+    /** The second call of a CHAT or ASK turn: a model error there is answered without it. */
+    private suspend fun callOrNull(block: suspend () -> InferenceResult): InferenceResult? = try {
+        block()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: InferenceException) {
+        null
+    }
+
+    /** A CHAT or ASK turn: words only, recorded like any other exchange. */
+    private fun narrowTurn(
+        message: String,
+        reply: String,
+        intent: TurnIntent,
+        sources: List<InferenceSource>,
+        historyKey: String,
+        history: ArrayDeque<ChatTurn>,
+        at: Instant,
+        raw: CharSequence,
+        tokens: Int,
+        setAside: Boolean = false
+    ): MiloTurn {
+        history.addLast(ChatTurn(message, reply))
+        while (history.size > 2) history.removeFirst()
+        val badge = narrowBadge(sources, trimmed = false)
+        val record = ChatRecord(
+            id = LogIds.random(), thread = historyKey, at = at, message = message, reply = reply,
+            model = if (setAside) FACTS_SET_ASIDE_LABEL else badge.label.dropWhile { !it.isLetter() }
+        )
+        store.recordChat(record)
+        openChoices.remove(historyKey)
+        return MiloTurn(
+            reply = reply,
+            // Words put together here from the facts carry no model badge.
+            badge = if (setAside) null else badge,
+            estimatedPromptTokens = tokens,
+            rawModelText = "$raw[intent] ${intent.name}",
+            historyId = record.id,
+            answeredLocally = setAside,
+            localNote = if (setAside) FACTS_SET_ASIDE_NOTE else null
+        )
+    }
+
+    /** Truthful whichever call ran where: any part of the turn in the cloud makes it a cloud turn. */
+    private fun narrowBadge(sources: List<InferenceSource>, trimmed: Boolean): ExecutionBadge {
+        val source = if (InferenceSource.IN_CLOUD in sources) InferenceSource.IN_CLOUD else InferenceSource.ON_DEVICE
+        return HybridRouter.badge(source, platform, deep = false, trimmed = trimmed, choseCloud = modelChoice == ModelChoice.CLOUD)
+    }
+
+    /** A LOG, NEW or EDIT turn: Milo's JSON with only that job's actions, checked, then planned. */
+    private suspend fun narrowAction(
+        message: String,
+        intent: TurnIntent,
+        scope: ChatScope,
+        targetId: String?,
+        scopeId: String?,
+        mode: InferenceMode,
+        cloudModel: String,
+        thinking: String?,
+        decision: RouteDecision,
+        evaluator: TargetEvaluator,
+        today: LocalDate,
+        at: Instant,
+        historyKey: String,
+        history: ArrayDeque<ChatTurn>,
+        call: suspend (InferenceRequest) -> InferenceResult,
+        sources: List<InferenceSource>,
+        raw: CharSequence
+    ): MiloTurn {
+        val prompt = if (intent == TurnIntent.LOG) {
+            NarrowPrompts.log(evaluator, today, message, scopeId)
+        } else {
+            PromptBuilder.build(
+                evaluator,
+                PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), healthAvailable = healthAvailable, intent = intent)
+            )
+        }
+        val result = call(InferenceRequest(mode, cloudModel, prompt.text, AiSchema.forAliases(prompt.targetAliases.keys), thinking))
+        val parsed = AiResponseParser.parse(result.text, dropBlanks = true)
+        val context = (history.flatMap { listOf(it.user, it.assistant) } + message).joinToString("\n")
+        val checked = TurnVerifier.verify(intent, parsed.response.actions, prompt.targetAliases, evaluator, message, scopeId, context)
+        val ctx = ExecContext(today, at, prompt.targetAliases, prompt.logAliases, scopeId, timeZone, healthAvailable, message)
+        val planned = executor.plan(checked.actions, ctx).let { p ->
+            // A log the message does not tie to its task is offered, not applied: one tap, or none.
+            val asks = checked.unsure.mapNotNull { a ->
+                executor.plan(listOf(a), ctx).auto.singleOrNull()?.let { one ->
+                    val title = one.logWrites.firstOrNull()?.targetId?.let(evaluator::target)?.title ?: return@mapNotNull null
+                    Choice("Log it on $title?", listOf(ChoiceOption(title, one)))
+                }
+            }
+            if (asks.isEmpty()) p else p.copy(choices = p.choices + asks)
+        }
+        // A new task named in words the user never wrote waits for a tap instead of landing.
+        val plan = if (intent != TurnIntent.NEW) planned else {
+            val (sure, unsure) = planned.auto.partition { p -> p.targetWrites.all { TurnVerifier.grounded(it.title, message) } }
+            planned.copy(auto = sure, pending = unsure.map { it.copy(tier = RiskTier.PREVIEW) } + planned.pending)
+        }
+        val batch = executor.apply(plan.auto, at)
+
+        val clean = checked.intact && parsed.droppedActions == 0 && plan.rejected.isEmpty() && plan.choices.isEmpty()
+        val reply = when {
+            intent == TurnIntent.LOG -> logReply(message, parsed.response.mentions, prompt.targetAliases.values, checked, plan, evaluator, today)
+            plan.choices.isNotEmpty() -> questionText(plan.choices)
+            plan.auto.isEmpty() && plan.pending.isEmpty() -> {
+                val reasons = plan.rejected.map { it.reason }.distinct().joinToString(" ")
+                if (reasons.isNotEmpty()) "$reasons Nothing was changed."
+                else if (intent == TurnIntent.NEW) "I couldn't tell what to add, so nothing was changed."
+                else "I couldn't match that to one of your tasks, so nothing was changed."
+            }
+            // Everything the model proposed survived the checks and landed: its own words may stand.
+            // A change still waiting for a tap is never described as done.
+            clean && plan.pending.isEmpty() && parsed.response.reply.isNotBlank() -> scrubAliases(
+                TurnVerifier.cleanReply(parsed.response.reply), prompt.targetAliases, evaluator,
+                (plan.auto + plan.pending).mapNotNull { p -> p.action.draft?.ref?.let { ref -> p.targetWrites.firstOrNull()?.title?.let { ref to it } } }.toMap()
+            )
+            else -> listOfNotNull(
+                plan.auto.takeIf { it.isNotEmpty() }?.let { done ->
+                    if (done.all { it.action.type == AiActionType.CREATE_TARGET }) "Added " + done.joinToString(" and ") { "“${it.targetWrites.first().title}”" } + "."
+                    else "Done: " + done.joinToString("; ") { a -> a.summary } + "."
+                },
+                plan.pending.takeIf { it.isNotEmpty() }?.let { "Here is the change. Nothing is saved until you say yes." },
+                plan.rejected.map { it.reason }.distinct().takeIf { it.isNotEmpty() }?.joinToString(" ")
+            ).joinToString(" ")
+        }
+        // "How much?" for a log that had no amount: the next message with one completes it.
+        if (checked.needAmount.isNotEmpty() && plan.auto.isEmpty() && plan.choices.isEmpty()) pendingVerbs[historyKey] = message.trim()
+
+        history.addLast(ChatTurn(message, reply))
+        while (history.size > 2) history.removeFirst()
+        val badge = narrowBadge(sources, prompt.trimmed)
+        val record = ChatRecord(
+            id = LogIds.random(),
+            thread = historyKey,
+            at = at,
+            message = message,
+            reply = reply,
+            changes = plan.auto.map { it.summary },
+            undoBatchId = batch?.id,
+            proposed = plan.pending.map { it.summary },
+            outcome = if (plan.pending.isNotEmpty() || plan.choices.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE,
+            model = badge.label.dropWhile { !it.isLetter() },
+            asked = plan.choices.takeIf { it.isNotEmpty() }?.let(::questionText),
+            askedOptions = plan.choices.flatMap { c -> c.options.map { it.title } }
+        )
+        store.recordChat(record)
+        if (plan.choices.isNotEmpty()) openChoices[historyKey] = OpenChoice(record.id, plan.choices) else openChoices.remove(historyKey)
+
+        return MiloTurn(
+            reply = reply,
+            badge = badge,
+            applied = plan.auto,
+            undoBatchId = batch?.id,
+            pending = plan.pending,
+            rejected = plan.rejected,
+            rawModelText = "$raw[intent] ${intent.name}",
+            droppedActions = parsed.droppedActions + checked.outcomes.count { it == TurnVerifier.Outcome.UNKNOWN_REF || it == TurnVerifier.Outcome.NOT_ALLOWED },
+            mood = MiloEmotion.fromModel(parsed.response.mood),
+            historyId = record.id,
+            trimmed = prompt.trimmed,
+            choices = plan.choices
+        )
+    }
+
+    /**
+     * The reply to a LOG turn, written from what landed rather than from the model's sentence:
+     * the logs, any question, what needs an amount, and what had no task.
+     */
+    private fun logReply(
+        message: String,
+        mentions: List<String>,
+        /** The ids of the tasks the prompt listed. */
+        listed: Collection<String>,
+        checked: TurnVerifier.Verified,
+        plan: ActionPlan,
+        evaluator: TargetEvaluator,
+        today: LocalDate
+    ): String {
+        val parts = ArrayList<String>()
+        if (plan.choices.isNotEmpty()) parts += questionText(plan.choices)
+        val logs = plan.auto.filter { it.action.type in LOG_ACTIONS }
+        if (logs.isNotEmpty()) parts += LogReply.describe(logs, store.evaluator(), today)
+        parts += plan.rejected.map { it.reason }.distinct()
+        val asking = checked.needAmount.mapNotNull(evaluator::target)
+        asking.forEach { t ->
+            parts += if (Units.isCurrency(t.unit)) "How much for ${t.title}? Nothing is logged until you say."
+            else "How many ${t.unit.trim()} for ${t.title}? Nothing is logged until you say."
+        }
+        // With one action per mention the two line up exactly; otherwise a question already covers it.
+        if (mentions.size == checked.outcomes.size || plan.choices.isEmpty()) {
+            val landed = logs.mapNotNull { p -> p.logWrites.firstOrNull()?.targetId?.let(evaluator::target)?.let { it to p.logWrites.first().value } }
+            val covered = landed.map { it.first } + asking
+            val values = landed.map { it.second } + asking.map { null }
+            val missing = TurnVerifier.unmatched(mentions, checked.outcomes, covered, values, message, evaluator, listed)
+            if (missing.isNotEmpty()) {
+                val list = missing.joinToString(" or ") { "“$it”" }
+                parts += "No task matches $list, so ${if (missing.size == 1) "it was" else "they were"} not logged."
+            }
+        }
+        if (parts.isEmpty()) {
+            val said = message.trim().takeIf { it.length <= 60 }?.let { " “$it”" } ?: " that"
+            parts += "I couldn't match$said to one of your tasks, so nothing was logged."
+        }
+        return parts.joinToString(" ")
+    }
+
     private fun questionText(choices: List<Choice>): String = choices.joinToString(" ") { c ->
         c.question + if (c.more > 0) " Or say the name of another one." else ""
     }
@@ -376,6 +677,7 @@ class Milo(
     /**
      * Works out a look-back for this message, or null when it is not one:
      * - "show my logs" and the like: the logs, read back here;
+ * - "what is left today": the same rows Today and Home show, outside a chat about one task;
      * - right after a look-back, a short follow-up: "more" gives what was not shown yet, "every
      *   task" a line on each item, and naming a task looks at that task;
      * - a review question: findings for the task in focus, a task the message names, or everything.
@@ -396,17 +698,20 @@ class Milo(
         val previous = store.chatHistory(historyKey).lastOrNull()
             ?.takeIf { it.lookBack != null && at - it.at <= FOLLOW_UP_WINDOW }
         val followUp = ReviewQuestion.followUp(message)
+        val leftToday = scope != ChatScope.TARGET_SCOPED && ReviewQuestion.leftTodayRequest(message)
         if (previous != null) {
             when (followUp) {
                 FollowUp.MORE -> return more(previous, evaluator, today)
                 FollowUp.ALL -> if (scoped == null) return rundown(evaluator, today)
                 null -> Unit
             }
+            if (leftToday) return leftTodayAnswer(evaluator, today)
             val named = namedTarget(evaluator, message)
             if (named != null && !ReviewQuestion.isInstruction(ReviewQuestion.normalise(message))) {
                 return LookBack(LookBackKind.REVIEW, InsightEngine.forTarget(evaluator, named, today, timeZone), focusTargetId = named)
             }
         }
+        if (leftToday) return leftTodayAnswer(evaluator, today)
         if (!ReviewQuestion.matches(message)) return null
         if (followUp == FollowUp.ALL && scoped == null) return rundown(evaluator, today)
         val focus = scoped ?: namedTarget(evaluator, message)
@@ -433,6 +738,16 @@ class Milo(
         val reply = heard + LogDigest.reply(range, d.lines, d.total, subject = subject?.label, sum = d.sum, unit = d.unit)
         // "More" re-resolves from the matched label, so a mishearing is not heard again.
         return LookBack(LookBackKind.LOGS, logs = d.lines, logRange = range, logSubject = subject?.label, localReply = reply)
+    }
+
+    /**
+     * "What is left today": the rows Today and Home count as left, timed ones by time first, the
+     * first [LeftToday.CARD_LIMIT] on the card. Worked out here on every route.
+     */
+    private fun leftTodayAnswer(evaluator: TargetEvaluator, today: LocalDate): LookBack {
+        val r = LeftToday.work(evaluator, today)
+        val lines = r.left.take(LeftToday.CARD_LIMIT)
+        return LookBack(LookBackKind.TODAY, dayLines = lines, localReply = LeftToday.reply(r, lines.size))
     }
 
     /**
@@ -540,7 +855,7 @@ class Milo(
             else -> " For example " + candidates.dropLast(1).joinToString(", ") + " or " + candidates.last() + "."
         }
         val reply = (if (money) "How much, and on what?" else "What was it, and how much?") + examples
-        pendingVerbs[historyKey] = verb
+        pendingVerbs[historyKey] = "I $verb"
         history.addLast(ChatTurn(message, reply))
         while (history.size > 2) history.removeFirst()
         val record = ChatRecord(id = LogIds.random(), thread = historyKey, at = at, message = message, reply = reply)
@@ -569,6 +884,14 @@ class Milo(
                     LookBackKind.LOGS, logs = d.lines, logRange = range, logSubject = previous.logSubject,
                     localReply = LogDigest.reply(range, d.lines, d.total - already, earlier = true)
                 )
+            }
+            LookBackKind.TODAY -> {
+                // Read again, so anything done since drops out; carry on after what was shown.
+                val all = LeftToday.work(evaluator, today).left
+                val skip = previous.dayOffset + previous.dayLines.size
+                val fresh = all.drop(skip).take(LeftToday.CARD_LIMIT)
+                val hidden = (all.size - skip - fresh.size).coerceAtLeast(0)
+                LookBack(LookBackKind.TODAY, dayLines = fresh, dayOffset = skip, localReply = LeftToday.moreReply(fresh.size, hidden))
             }
             LookBackKind.RUNDOWN -> {
                 val all = InsightEngine.rundown(evaluator, today, timeZone, limit = 200)
@@ -649,7 +972,9 @@ class Milo(
             focusTargetId = lookBack.focusTargetId,
             logRange = lookBack.logRange,
             logSubject = lookBack.logSubject,
-            logs = lookBack.logs
+            logs = lookBack.logs,
+            dayLines = lookBack.dayLines,
+            dayOffset = lookBack.dayOffset
         )
         store.recordChat(record)
         return MiloTurn(
@@ -659,7 +984,8 @@ class Milo(
             answeredLocally = true,
             logs = lookBack.logs,
             lookBack = lookBack.kind,
-            localNote = note
+            localNote = note,
+            dayLines = lookBack.dayLines
         )
     }
 
@@ -739,6 +1065,13 @@ class Milo(
         /** Shown under a reply made here. */
         const val LOCAL_NOTE = "Worked out on this device from your logs. Nothing was sent."
         const val SET_ASIDE_NOTE = "Worked out on this device from your logs. The cloud reply did not quote them, so it was set aside."
+
+        /** An on-device answer to a question that did not hold up against the facts it was given. */
+        const val FACTS_SET_ASIDE_LABEL = "On this device · from your tasks (model answer set aside)"
+        const val FACTS_SET_ASIDE_NOTE = "Worked out on this device from your tasks. The model's answer did not match them, so it was set aside."
+
+        /** What Milo says when the chat model gives back nothing usable. */
+        const val CHAT_FALLBACK = "I'm Milo. I can log what you did, tell you what is left today, and add or change your tasks."
 
         private val FOLLOW_UP_WINDOW = 6.hours
         private val LOG_ACTIONS = setOf(AiActionType.ADD_LOG, AiActionType.EDIT_LOG, AiActionType.DELETE_LOG)

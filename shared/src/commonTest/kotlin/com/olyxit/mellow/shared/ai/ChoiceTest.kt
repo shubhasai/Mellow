@@ -30,16 +30,20 @@ class ChoiceTest {
         return store
     }
 
+    /** Routes every message to LOG, then answers the log prompt with [text]. */
     private class Bridge(private val text: String) : InferenceBridge {
         val requests = ArrayList<InferenceRequest>()
         override suspend fun generate(request: InferenceRequest): InferenceResult {
             requests += request
-            return InferenceResult(text, InferenceSource.ON_DEVICE)
+            return InferenceResult(if (request.plainText && request.prompt.startsWith("Classify a message")) "LOG" else text, InferenceSource.ON_DEVICE)
         }
     }
 
-    /** What a small model did on a real phone: logged the group, and said it was done. */
-    private val onGroup = """{"mentions":["took my meds"],"actions":[{"type":"ADD_LOG","ref":"seed-meds"}],"reply":"Logged your meds."}"""
+    /**
+     * What a small model does with "took my meds": it puts the log on one part it was shown, and
+     * says it was done. Nothing in the message names that part, so the app asks which one.
+     */
+    private val onGroup = """{"mentions":["took my meds"],"actions":[{"type":"ADD_LOG","ref":"vitamin_d"}],"reply":"Logged your meds."}"""
 
     @Test
     fun anUnclearGroupLog_asksWhichPart_andPickingAppliesThatOneWithItsDose() = runTest {
@@ -93,7 +97,8 @@ class ChoiceTest {
         val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
         val asked = milo.send("I took my meds")
         val answer = milo.send("the antibiotic")
-        assertEquals(1, bridge.requests.size)
+        // The router and the log prompt for the first message; the typed answer needs no model.
+        assertEquals(2, bridge.requests.size)
         assertEquals(asked.historyId, answer.answersChoiceOf)
         assertEquals("08:00", store.logsFor("seed-meds-antibiotic").single().slot)
         assertNotNull(answer.undoBatchId)

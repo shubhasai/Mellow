@@ -64,6 +64,7 @@ class WebInferenceBridge : InferenceBridge {
             put("prompt", request.prompt)
             put("responseJsonSchema", request.responseJsonSchema)
             request.thinking?.let { put("thinking", it) }
+            if (request.plainText) put("plainText", true)
         }.toString()
 
         val reply = Json.parseToJsonElement(jsGenerate(payload).await<JsString>().toString()).jsonObject
