@@ -1,6 +1,8 @@
 package com.olyxit.mellow.shared.ai
 
+import com.olyxit.mellow.shared.connect.HealthMeasures
 import com.olyxit.mellow.shared.model.Aggregation
+import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.MarkdownEditMode
 import com.olyxit.mellow.shared.model.RecurrenceType
 import com.olyxit.mellow.shared.model.RollupMode
@@ -17,7 +19,12 @@ import kotlinx.serialization.json.decodeFromJsonElement
 
 /** What every model, on-device or cloud, is asked to return. */
 @Serializable
-data class AiResponse(val reply: String = "", val actions: List<AiActionDto> = emptyList())
+data class AiResponse(
+    val reply: String = "",
+    val actions: List<AiActionDto> = emptyList(),
+    /** Optional: a [com.olyxit.mellow.shared.model.MiloEmotion] name for how Milo looks saying it. */
+    val mood: String? = null
+)
 
 @Serializable
 enum class AiActionType {
@@ -72,7 +79,13 @@ data class TargetDraft(
     val startDayOffset: Int? = null,
     val durationDays: Int? = null,
     val reminderTimes: List<String> = emptyList(),
-    val details: String? = null
+    val details: String? = null,
+    /**
+     * Where the numbers come from: a [com.olyxit.mellow.shared.model.DataSource] name from
+     * [com.olyxit.mellow.shared.connect.HealthMeasures], or "MANUAL". A string, not the enum, so an
+     * unknown name is rejected instead of quietly read as "not said".
+     */
+    val dataSource: String? = null
 )
 
 data class ParsedResponse(val response: AiResponse, val droppedActions: Int)
@@ -102,7 +115,8 @@ object AiResponseParser {
         val actions = rawActions.mapNotNull { element ->
             runCatching { json.decodeFromJsonElement<AiActionDto>(normalise(element)) }.getOrNull()
         }
-        return ParsedResponse(AiResponse(reply, actions), rawActions.size - actions.size)
+        val mood = (root["mood"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return ParsedResponse(AiResponse(reply, actions, mood), rawActions.size - actions.size)
     }
 
     /**
@@ -125,6 +139,13 @@ object AiResponseParser {
 object AiSchema {
     private const val MAX_DRAFT_REFS = 20
     private const val ANY_STRING = """{"type":"string"}"""
+
+    /** "MANUAL" plus every measure that can be connected, quoted for the schema. */
+    private val DATA_SOURCES: String =
+        (listOf(DataSource.MANUAL) + HealthMeasures.all.map { it.source }).joinToString(",") { "\"${it.name}\"" }
+
+    /** The emotions a model may pick for Milo, quoted for the schema. Optional, and after "reply". */
+    private val MOODS: String = com.olyxit.mellow.shared.model.MiloEmotion.FOR_MODEL.joinToString(",") { "\"${it.name}\"" }
 
     /** Schema that accepts any string as a target reference. */
     val RESPONSE_JSON_SCHEMA: String = build(ANY_STRING)
@@ -166,8 +187,10 @@ object AiSchema {
         "daysOfWeek":{"type":"array","items":{"type":"string","enum":["MONDAY","TUESDAY","WEDNESDAY","THURSDAY","FRIDAY","SATURDAY","SUNDAY"]}},
         "daysOfMonth":{"type":"array","items":{"type":"integer"}},
         "startDayOffset":{"type":"integer"},"durationDays":{"type":"integer"},
-        "reminderTimes":{"type":"array","items":{"type":"string"}},"details":{"type":"string"}}}
+        "reminderTimes":{"type":"array","items":{"type":"string"}},"details":{"type":"string"},
+        "dataSource":{"type":"string","enum":[$DATA_SOURCES]}}}
         }}},
-        "reply":{"type":"string"}}}
+        "reply":{"type":"string"},
+        "mood":{"type":"string","enum":[$MOODS]}}}
     """.trimIndent().replace("\n", "")
 }

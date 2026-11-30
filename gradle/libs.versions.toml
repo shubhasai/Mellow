@@ -16,6 +16,8 @@ firebase-admin = "9.12.0"
 firebase-ai-ondevice = "16.0.0-beta08"
 androidx-credentials = "1.5.0"
 googleid = "1.1.1"
+# Needs minSdk 26, compileSdk 36 and AGP 8.9.1+: exactly what this project has.
+health-connect = "1.1.0"
 android-compileSdk = "36"
 android-minSdk = "26"
 android-targetSdk = "36"
@@ -57,6 +59,7 @@ firebase-ai-ondevice = { module = "com.google.firebase:firebase-ai-ondevice", ve
 androidx-credentials = { module = "androidx.credentials:credentials", version.ref = "androidx-credentials" }
 androidx-credentials-play = { module = "androidx.credentials:credentials-play-services-auth", version.ref = "androidx-credentials" }
 googleid = { module = "com.google.android.libraries.identity.googleid:googleid", version.ref = "googleid" }
+health-connect = { module = "androidx.health.connect:connect-client", version.ref = "health-connect" }
 firebase-auth = { module = "com.google.firebase:firebase-auth" }
 firebase-config = { module = "com.google.firebase:firebase-config" }
 firebase-messaging = { module = "com.google.firebase:firebase-messaging" }

@@ -9,6 +9,7 @@ import com.olyxit.mellow.shared.ai.InferenceRequest
 import com.olyxit.mellow.shared.ai.InferenceResult
 import com.olyxit.mellow.shared.ai.InferenceSource
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthProvider
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.connect.HealthSample
 import com.olyxit.mellow.shared.engine.PlannedReminder
@@ -53,7 +54,7 @@ interface IosNativeServices {
      * of text or errorKind is non-null in [onDone] (text, modelVersion, errorKind, errorMessage);
      * errorKind is an [InferenceException.Kind] name.
      */
-    fun generate(mode: String, cloudModel: String, prompt: String, onDone: (String?, String?, String?, String?) -> Unit)
+    fun generate(mode: String, cloudModel: String, prompt: String, thinking: String?, onDone: (String?, String?, String?, String?) -> Unit)
 
     /** One line for the debug screen. */
     fun statusLine(): String
@@ -74,6 +75,9 @@ interface IosNativeServices {
      * `hour` is absent for daily values.
      */
     fun readHealth(days: Int, onDone: (String?) -> Unit)
+
+    /** Whether HealthKit can be used on this device (`HKHealthStore.isHealthDataAvailable()`). Asks for nothing. */
+    fun healthAvailable(): Boolean
 
     /**
      * Replaces the pending local notifications. [json] is a list of
@@ -113,7 +117,7 @@ object IosServices {
 class IosInferenceBridge(private val native: IosNativeServices) : InferenceBridge {
     override suspend fun generate(request: InferenceRequest): InferenceResult =
         suspendCancellableCoroutine { continuation ->
-            native.generate(request.mode.name, request.cloudModel, request.prompt) { text, modelVersion, errorKind, errorMessage ->
+            native.generate(request.mode.name, request.cloudModel, request.prompt, request.thinking) { text, modelVersion, errorKind, errorMessage ->
                 if (!continuation.isActive) return@generate
                 if (text != null) {
                     // Read from the SDK response, never assumed from the mode.
@@ -169,6 +173,7 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         defaults.copy(
             fastModel = text("fast_model") ?: defaults.fastModel,
             deepModel = text("deep_model") ?: defaults.deepModel,
+            cloudThinking = text("cloud_thinking") ?: defaults.cloudThinking,
             iosInputTokenBudget = int("ios_input_token_budget") ?: defaults.iosInputTokenBudget,
             androidInputTokenBudget = int("android_input_token_budget") ?: defaults.androidInputTokenBudget,
             webInputTokenBudget = int("web_input_token_budget") ?: defaults.webInputTokenBudget
@@ -211,6 +216,12 @@ actual suspend fun readHealth(days: Int): HealthRead {
         HealthRead(samples, root["message"]?.jsonPrimitive?.contentOrNull)
     }.getOrElse { HealthRead(emptyList(), "Could not read the HealthKit reply: ${it.message}") }
 }
+
+actual fun healthAvailable(): Boolean = IosServices.native?.healthAvailable() == true
+
+actual fun healthProvider(): HealthProvider? = HealthProvider.APPLE_HEALTH
+
+actual fun remindersAvailable(): Boolean = IosServices.native != null
 
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
     val native = IosServices.native ?: return "Swift bridge not registered"

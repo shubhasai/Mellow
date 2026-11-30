@@ -13,6 +13,7 @@ const cdn = (name) => `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/fi
 const CONFIG_DEFAULTS = {
   fast_model: "gemini-3.5-flash-lite",
   deep_model: "gemini-4-hydrogen",
+  cloud_thinking: "MEDIUM",
   ios_input_token_budget: 2500,
   android_input_token_budget: 2500,
   web_input_token_budget: 6000,
@@ -117,9 +118,9 @@ async function onDeviceAvailability() {
   }
 }
 
-function modelFor(mode, cloudModel, responseJsonSchema) {
+function modelFor(mode, cloudModel, responseJsonSchema, thinking) {
   // The schema is part of the key: it lists the target aliases of the current prompt.
-  const key = `${mode}|${cloudModel}|${responseJsonSchema ?? ""}`;
+  const key = `${mode}|${cloudModel}|${thinking ?? ""}|${responseJsonSchema ?? ""}`;
   let model = state.models.get(key);
   if (!model) {
     const { InferenceMode, getGenerativeModel } = state.sdk;
@@ -130,9 +131,12 @@ function modelFor(mode, cloudModel, responseJsonSchema) {
     }[mode];
     if (!sdkMode) throw new Error(`Unknown inference mode ${mode}`);
 
+    const generationConfig = { responseMimeType: "application/json" };
+    // How hard the cloud model thinks (MINIMAL, LOW, MEDIUM, HIGH); absent means its default.
+    if (thinking) generationConfig.thinkingConfig = { thinkingLevel: thinking };
     const params = {
       mode: sdkMode,
-      inCloudParams: { model: cloudModel, generationConfig: { responseMimeType: "application/json" } },
+      inCloudParams: { model: cloudModel, generationConfig },
     };
     if (responseJsonSchema) {
       try {
@@ -180,7 +184,7 @@ async function generate(requestJson) {
     request = JSON.parse(requestJson);
     await init();
     console.info(`[mellow] generate start: mode=${request.mode}, prompt=${request.prompt.length} chars`);
-    const model = modelFor(request.mode, request.cloudModel, request.responseJsonSchema);
+    const model = modelFor(request.mode, request.cloudModel, request.responseJsonSchema, request.thinking);
     const result = await withTimeout(
       model.generateContent(request.prompt),
       request.mode === "ONLY_IN_CLOUD" ? CLOUD_TIMEOUT_MS : GENERATE_TIMEOUT_MS,

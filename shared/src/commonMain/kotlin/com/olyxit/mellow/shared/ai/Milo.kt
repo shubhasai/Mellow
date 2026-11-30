@@ -1,10 +1,27 @@
 package com.olyxit.mellow.shared.ai
 
+import com.olyxit.mellow.shared.engine.ChangeKind
+import com.olyxit.mellow.shared.engine.Finding
+import com.olyxit.mellow.shared.engine.FindingKind
+import com.olyxit.mellow.shared.engine.InsightEngine
+import com.olyxit.mellow.shared.engine.SuggestedChange
+import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.model.MiloEmotion
 import com.olyxit.mellow.shared.model.ChatScope
 import com.olyxit.mellow.shared.model.CloudConsent
+import com.olyxit.mellow.shared.model.LogIds
+import com.olyxit.mellow.shared.model.TargetStatus
+import com.olyxit.mellow.shared.model.Target
+import com.olyxit.mellow.shared.model.TrackingMode
+import com.olyxit.mellow.shared.model.Units
+import kotlinx.datetime.daysUntil
+import com.olyxit.mellow.shared.store.ChatOutcome
+import com.olyxit.mellow.shared.store.ChatRecord
 import com.olyxit.mellow.shared.store.LocalStore
 import com.olyxit.mellow.shared.store.UndoBatch
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -16,7 +33,9 @@ data class InferenceRequest(
     val cloudModel: String,
     val prompt: String,
     /** JSON Schema for the reply, for engines that support constrained output. */
-    val responseJsonSchema: String = AiSchema.RESPONSE_JSON_SCHEMA
+    val responseJsonSchema: String = AiSchema.RESPONSE_JSON_SCHEMA,
+    /** Thinking level for the cloud model (MINIMAL, LOW, MEDIUM, HIGH), or null for its default. */
+    val thinking: String? = null
 )
 
 data class InferenceResult(
@@ -51,7 +70,40 @@ data class MiloTurn(
     /** Exactly what the model returned, for the debug screen. */
     val rawModelText: String? = null,
     /** Actions the parser had to skip because they were malformed. */
-    val droppedActions: Int = 0
+    val droppedActions: Int = 0,
+    /** The id of this exchange in the local history, when it was recorded. */
+    val historyId: String? = null,
+    /** For a review question: what the logs show, most useful first, worked out without a model. */
+    val findings: List<Finding> = emptyList(),
+    /** The reply was put together from [findings] or [logs] on this device, not written by a model. */
+    val answeredLocally: Boolean = false,
+    /** For a "show my logs" question: the logs, newest first. */
+    val logs: List<LogLine> = emptyList(),
+    /** What kind of look-back this was, if any. */
+    val lookBack: LookBackKind? = null,
+    /** Says where a locally made reply came from, shown under it. */
+    val localNote: String? = null,
+    /** The prompt was shortened to fit the model, for the Debug screen. */
+    val trimmed: Boolean = false,
+    /** How Milo looks saying this, when the model picked one of the fixed emotions. */
+    val mood: MiloEmotion? = null,
+    /** Actions whose target was not clear: the user picks one option, or none. */
+    val choices: List<Choice> = emptyList(),
+    /** This turn answered the open question of the earlier exchange with this history id. */
+    val answersChoiceOf: String? = null
+)
+
+/** A look-back worked out before any model is involved. */
+private class LookBack(
+    val kind: LookBackKind,
+    val findings: List<Finding> = emptyList(),
+    val logs: List<LogLine> = emptyList(),
+    val focusTargetId: String? = null,
+    val logRange: LogRange? = null,
+    /** The X of "logs for X", so "more" keeps to it. */
+    val logSubject: String? = null,
+    /** Set when the answer is always made here, whatever the route ("more", "every task", logs). */
+    val localReply: String? = null
 )
 
 /**
@@ -69,8 +121,21 @@ class Milo(
     var consent: CloudConsent = CloudConsent.ASK
     var online: Boolean = true
 
+    /** Set by the app: this device can read health data, so Milo may connect tasks to it. */
+    var healthAvailable: Boolean = false
+
+    /** The user's override of which model answers; AUTO leaves it to [HybridRouter]. */
+    var modelChoice: ModelChoice = ModelChoice.AUTO
+
     private val executor = ActionExecutor(store)
     private val histories = HashMap<String, ArrayDeque<ChatTurn>>()
+
+    /** The question still waiting in each thread, so a typed answer ("the antibiotic") settles it. */
+    private class OpenChoice(val historyId: String, val choices: List<Choice>)
+    private val openChoices = HashMap<String, OpenChoice>()
+
+    /** A bare logging verb ("I spent") still waiting for what and how much, per thread. */
+    private val pendingVerbs = HashMap<String, String>()
 
     private fun today(at: Instant): LocalDate = at.toLocalDateTime(timeZone).date
 
@@ -78,39 +143,96 @@ class Milo(
         message: String,
         scope: ChatScope = ChatScope.GLOBAL,
         targetId: String? = null,
-        deep: Boolean = false
+        deep: Boolean = false,
+        /**
+         * The still-open [MiloTurn.pending] of an earlier turn. When given, this message changes
+         * that draft plan instead of starting over, and the returned pending list is the whole
+         * revised plan (pass that to [confirm], not the old one).
+         */
+        revising: List<PlannedAction> = emptyList(),
+        /**
+         * The user tapped "Allow once" on a cloud prompt: this turn alone may use the cloud.
+         * The saved consent is not touched, and Privacy Lock (NEVER) still wins.
+         */
+        allowCloudOnce: Boolean = false
     ): MiloTurn {
-        val decision = HybridRouter.decide(deep, consent, online, platform, config)
-        val mode = decision.mode
-        if (decision.blocked != null || mode == null) {
-            val block = decision.blocked ?: RouteBlock.NEEDS_CONNECTION
-            return MiloTurn(reply = HybridRouter.blockedMessage(block), blocked = block)
+        // "40 on lunch" right after "I spent": read it as one message, "I spent 40 on lunch".
+        val threadKey = if (scope == ChatScope.TARGET_SCOPED) "target:$targetId" else "global"
+        val waiting = if (deep || revising.isNotEmpty()) null else pendingVerbs.remove(threadKey)
+        if (waiting != null && completesVerb(message)) {
+            return send("I $waiting ${message.trim()}", scope, targetId, deep, revising, allowCloudOnce)
         }
+
+        val turnConsent = if (allowCloudOnce && consent == CloudConsent.ASK) CloudConsent.ALWAYS else consent
+        val decision = HybridRouter.decide(deep, turnConsent, online, platform, config, modelChoice)
+        val mode = decision.mode
 
         val at = now()
         val today = today(at)
+        val evaluator = store.evaluator()
         val historyKey = if (scope == ChatScope.TARGET_SCOPED) "target:$targetId" else "global"
-        val history = histories.getOrPut(historyKey) { ArrayDeque() }
+        // After a restart the last exchanges come back from the history kept on this device.
+        val history = histories.getOrPut(historyKey) {
+            ArrayDeque(store.chatHistory(historyKey).takeLast(2).map { ChatTurn(it.message, it.reply) })
+        }
+
+        // A typed answer to the question still open in this thread: pick that option, nothing else.
+        if (!deep && revising.isEmpty()) {
+            answerChoice(message, historyKey, history, at)?.let { return it }
+        }
+
+        // Only a logging verb and nothing to act on: ask for the rest instead of letting a model improvise.
+        if (!deep && revising.isEmpty()) {
+            val verb = ReviewQuestion.bareLogVerb(message)
+            if (verb != null && namedTarget(evaluator, message) == null) return askForDetails(message, verb, evaluator, historyKey, history, at)
+        }
+
+        // Looking back (a review, its follow-ups, the logs) rests on numbers worked out here.
+        val lookBack = if (deep || revising.isNotEmpty()) null else lookBackFor(message, scope, targetId, evaluator, today, historyKey, at)
+        // A small on-device model rewrites findings into something vaguer or simply wrong, so only
+        // the cloud model gets to word a review; everything else is answered from the findings.
+        if (lookBack != null && (lookBack.localReply != null || decision.blocked != null || mode != InferenceMode.ONLY_IN_CLOUD)) {
+            return answerLocally(message, lookBack, lookBack.localReply ?: composeReview(lookBack.findings), historyKey, history, at, LOCAL_NOTE)
+        }
+        if (decision.blocked != null || mode == null) {
+            val block = decision.blocked ?: RouteBlock.NEEDS_CONNECTION
+            return MiloTurn(reply = HybridRouter.blockedMessage(block, deep), blocked = block)
+        }
+        val findings = lookBack?.findings.orEmpty()
+        // The draft as it stands: later writes to the same target win, removed parts are gone.
+        val draftTargets = LinkedHashMap<String, com.olyxit.mellow.shared.model.Target>()
+            .apply { revising.forEach { action -> action.targetWrites.forEach { put(it.id, it) } } }
+            .values.filter { !it.isDeleted }
         val prompt = PromptBuilder.build(
-            store.evaluator(),
-            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep)
+            evaluator,
+            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep, draftTargets, findings, healthAvailable)
         )
 
         // Constrain references to the aliases this prompt actually lists.
         val schema = AiSchema.forAliases(prompt.targetAliases.keys)
 
+        // Every cloud turn uses the same model at the configured thinking level.
+        val cloudModel = decision.cloudModel
+        val thinking = config.cloudThinking.trim().uppercase().takeIf { it in THINKING_LEVELS }
+
         val result = try {
             try {
-                bridge.generate(InferenceRequest(mode, decision.cloudModel, prompt.text, schema))
+                bridge.generate(InferenceRequest(mode, cloudModel, prompt.text, schema, thinking))
             } catch (e: InferenceException) {
-                // The deep model has a small daily quota; fall back to the fast one once.
-                if (deep && e.kind == InferenceException.Kind.RATE_LIMITED) {
+                // The cloud model has a small daily quota; fall back to the stand-in once, at
+                // its own default thinking (not every model takes a level).
+                if (e.kind == InferenceException.Kind.RATE_LIMITED && config.fastModel != cloudModel) {
                     bridge.generate(InferenceRequest(mode, config.fastModel, prompt.text, schema))
                 } else {
                     throw e
                 }
             }
-        } catch (e: InferenceException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A review can still be answered from the findings alone.
+            if (lookBack != null) return answerLocally(message, lookBack, composeReview(lookBack.findings), historyKey, history, at, LOCAL_NOTE)
+            if (e !is InferenceException) throw e
             val text = when (e.kind) {
                 InferenceException.Kind.ON_DEVICE_UNAVAILABLE ->
                     "The on-device model isn't available right now, so nothing left your device. You can still log by hand."
@@ -122,30 +244,465 @@ class Milo(
         }
 
         val parsed = AiResponseParser.parse(result.text)
-        val ctx = ExecContext(today, at, prompt.targetAliases, prompt.logAliases, targetId.takeIf { scope == ChatScope.TARGET_SCOPED }, timeZone)
-        val plan = executor.plan(parsed.response.actions, ctx)
+        val ctx = ExecContext(today, at, prompt.targetAliases, prompt.logAliases, targetId.takeIf { scope == ChatScope.TARGET_SCOPED }, timeZone, healthAvailable, message)
+        val planned = executor.plan(parsed.response.actions, ctx, draftTargets)
+        // A change to a draft comes back as the whole revised draft, ready to confirm in one go.
+        val plan = if (revising.isNotEmpty() && planned.pending.isNotEmpty()) {
+            planned.copy(pending = executor.mergeDraft(revising, planned.pending))
+        } else {
+            planned
+        }
         val batch = executor.apply(plan.auto, at)
 
         // Never let the model claim a change that the executor refused.
-        val nothingAccepted = plan.auto.isEmpty() && plan.pending.isEmpty() && plan.rejected.isNotEmpty()
+        val nothingAccepted = plan.auto.isEmpty() && plan.pending.isEmpty() && plan.rejected.isNotEmpty() && plan.choices.isEmpty()
+        // A cloud review that quotes nothing from the findings was not written from them: set it aside.
+        val titles = findings.mapNotNull { f -> f.targetId?.let { evaluator.target(it)?.title } }
+        val setAside = lookBack != null && plan.auto.isEmpty() && plan.pending.isEmpty() &&
+            !ReviewGuard.grounded(parsed.response.reply, findings, titles)
         val reply = when {
             nothingAccepted -> plan.rejected.map { it.reason }.distinct().joinToString(" ") + " Nothing was changed."
-            else -> parsed.response.reply.ifBlank { if (plan.auto.isNotEmpty()) "Done." else "I didn't catch anything to change." }
+            // Something was not clear: the reply is the question, never the model's claim it was done.
+            plan.choices.isNotEmpty() -> questionText(plan.choices)
+            setAside -> composeReview(findings)
+            // Only logs, all landed: say what was done, from the executor, not the model's paraphrase.
+            lookBack == null && plan.auto.isNotEmpty() && plan.pending.isEmpty() && plan.rejected.isEmpty() &&
+                plan.auto.all { it.action.type in LOG_ACTIONS } -> LogReply.describe(plan.auto, store.evaluator(), today)
+            // Never show a prompt alias or draft ref: the user knows their tasks by title.
+            else -> scrubAliases(
+                parsed.response.reply.ifBlank { if (plan.auto.isNotEmpty()) "Done." else "I didn't catch anything to change." },
+                prompt.targetAliases, evaluator,
+                (plan.auto + plan.pending).mapNotNull { p -> p.action.draft?.ref?.let { ref -> p.targetWrites.firstOrNull()?.title?.let { ref to it } } }.toMap()
+            )
         }
         history.addLast(ChatTurn(message, reply))
         while (history.size > 2) history.removeFirst()
 
+        val badge = HybridRouter.badge(result.source, platform, deep, prompt.trimmed, choseCloud = modelChoice == ModelChoice.CLOUD)
+        val record = ChatRecord(
+            id = LogIds.random(),
+            thread = historyKey,
+            at = at,
+            message = message,
+            reply = reply,
+            changes = plan.auto.map { it.summary },
+            undoBatchId = batch?.id,
+            proposed = plan.pending.map { it.summary },
+            outcome = if (plan.pending.isNotEmpty() || plan.choices.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE,
+            model = if (setAside) SET_ASIDE_LABEL else badge.label.dropWhile { !it.isLetter() },
+            deep = deep,
+            findings = findings,
+            lookBack = lookBack?.kind,
+            focusTargetId = lookBack?.focusTargetId,
+            asked = plan.choices.takeIf { it.isNotEmpty() }?.let(::questionText),
+            askedOptions = plan.choices.flatMap { c -> c.options.map { it.title } }
+        )
+        store.recordChat(record)
+        if (plan.choices.isNotEmpty()) openChoices[historyKey] = OpenChoice(record.id, plan.choices) else openChoices.remove(historyKey)
+
         return MiloTurn(
             reply = reply,
-            badge = HybridRouter.badge(result.source, platform, deep, prompt.trimmed),
+            // The words shown were made here, so no model badge on them.
+            badge = if (setAside) null else badge,
             applied = plan.auto,
             undoBatchId = batch?.id,
             pending = plan.pending,
             rejected = plan.rejected,
             estimatedPromptTokens = prompt.estimatedTokens,
             rawModelText = result.text,
-            droppedActions = parsed.droppedActions
+            droppedActions = parsed.droppedActions,
+            mood = MiloEmotion.fromModel(parsed.response.mood),
+            historyId = record.id,
+            findings = findings,
+            answeredLocally = setAside,
+            lookBack = lookBack?.kind,
+            localNote = if (setAside) SET_ASIDE_NOTE else null,
+            trimmed = prompt.trimmed,
+            choices = plan.choices
         )
+    }
+
+    private fun questionText(choices: List<Choice>): String = choices.joinToString(" ") { c ->
+        c.question + if (c.more > 0) " Or say the name of another one." else ""
+    }
+
+    /**
+     * Settles the question still open in [historyKey] when the message names exactly one of its
+     * options. Anything else lets the question lapse and the message is handled as usual.
+     */
+    private fun answerChoice(message: String, historyKey: String, history: ArrayDeque<ChatTurn>, at: Instant): MiloTurn? {
+        val open = openChoices.remove(historyKey) ?: return null
+        val record = store.chatHistory(historyKey).lastOrNull()?.takeIf { it.id == open.historyId && it.outcome == ChatOutcome.PROPOSED } ?: return null
+        val hits = open.choices.flatMap { it.options }.filter { PromptBuilder.namedIn(message, it.title.substringBefore(" (in ")) }
+        val option = hits.singleOrNull() ?: return null
+        val batch = executor.apply(listOf(option.action), at)
+        recordChoice(record.id, option.title)
+        val reply = "Done: ${option.action.summary}."
+        history.addLast(ChatTurn(message, reply))
+        while (history.size > 2) history.removeFirst()
+        val kept = ChatRecord(
+            id = LogIds.random(), thread = historyKey, at = at, message = message, reply = reply,
+            changes = listOf(option.action.summary), undoBatchId = batch?.id
+        )
+        store.recordChat(kept)
+        return MiloTurn(
+            reply = reply, applied = listOf(option.action), undoBatchId = batch?.id,
+            historyId = kept.id, answersChoiceOf = record.id
+        )
+    }
+
+    /**
+     * Applies the option the user tapped on a choice card, as one undoable batch, and notes the
+     * pick in the history of the exchange that asked ([historyId]).
+     */
+    fun choose(historyId: String?, option: ChoiceOption): UndoBatch? {
+        val batch = executor.apply(listOf(option.action), now())
+        if (historyId != null) recordChoice(historyId, option.title)
+        return batch
+    }
+
+    /** "None of these": nothing changes, and the history says so. */
+    fun dismissChoice(historyId: String?) {
+        if (historyId == null) return
+        openChoices.entries.removeAll { it.value.historyId == historyId }
+        store.setChatChoice(historyId, picked = null)
+    }
+
+    private fun recordChoice(historyId: String, picked: String) {
+        openChoices.entries.removeAll { it.value.historyId == historyId }
+        store.setChatChoice(historyId, picked)
+    }
+
+    /**
+     * Works out a look-back for this message, or null when it is not one:
+     * - "show my logs" and the like: the logs, read back here;
+     * - right after a look-back, a short follow-up: "more" gives what was not shown yet, "every
+     *   task" a line on each item, and naming a task looks at that task;
+     * - a review question: findings for the task in focus, a task the message names, or everything.
+     */
+    private fun lookBackFor(
+        message: String,
+        scope: ChatScope,
+        targetId: String?,
+        evaluator: TargetEvaluator,
+        today: LocalDate,
+        historyKey: String,
+        at: Instant
+    ): LookBack? {
+        ReviewQuestion.amountRequest(message)?.let { range -> return amountAnswer(message, range, evaluator, today) }
+        ReviewQuestion.logsRequest(message)?.let { range -> return logsAnswer(message, range, evaluator, today) }
+
+        val scoped = targetId?.takeIf { scope == ChatScope.TARGET_SCOPED && evaluator.target(it) != null }
+        val previous = store.chatHistory(historyKey).lastOrNull()
+            ?.takeIf { it.lookBack != null && at - it.at <= FOLLOW_UP_WINDOW }
+        val followUp = ReviewQuestion.followUp(message)
+        if (previous != null) {
+            when (followUp) {
+                FollowUp.MORE -> return more(previous, evaluator, today)
+                FollowUp.ALL -> if (scoped == null) return rundown(evaluator, today)
+                null -> Unit
+            }
+            val named = namedTarget(evaluator, message)
+            if (named != null && !ReviewQuestion.isInstruction(ReviewQuestion.normalise(message))) {
+                return LookBack(LookBackKind.REVIEW, InsightEngine.forTarget(evaluator, named, today, timeZone), focusTargetId = named)
+            }
+        }
+        if (!ReviewQuestion.matches(message)) return null
+        if (followUp == FollowUp.ALL && scoped == null) return rundown(evaluator, today)
+        val focus = scoped ?: namedTarget(evaluator, message)
+        val findings = if (focus != null) InsightEngine.forTarget(evaluator, focus, today, timeZone) else InsightEngine.overall(evaluator, today, timeZone)
+        return LookBack(LookBackKind.REVIEW, findings, focusTargetId = focus)
+    }
+
+    /**
+     * "Show my logs", optionally for something: a title, a tag, a unit or money, matched from the
+     * targets' own fields, with a close mishearing allowed and said out loud. When nothing matches
+     * the reply says so and shows the recent logs, rather than claiming there are none.
+     */
+    private fun logsAnswer(message: String, range: LogRange, evaluator: TargetEvaluator, today: LocalDate): LookBack {
+        val word = ReviewQuestion.logsSubject(message)
+        val subject = LogSubjects.resolve(evaluator, message, word)
+        val limit = if (ReviewQuestion.wantsAll(message) || range != LogRange.RECENT) 30 else 10
+        if (subject == null && word != null) {
+            val d = LogDigest.digest(evaluator, range, today, timeZone, limit)
+            val reply = "No task matches “${asTyped(message, word)}”, so here are your recent logs instead. " + LogDigest.reply(range, d.lines, d.total)
+            return LookBack(LookBackKind.LOGS, logs = d.lines, logRange = range, localReply = reply)
+        }
+        val d = LogDigest.digest(evaluator, range, today, timeZone, limit, only = subject?.targetIds)
+        val heard = subject?.heard?.let { "I heard “${asTyped(message, it)}” and took it as ${subject.label}. " } ?: ""
+        val reply = heard + LogDigest.reply(range, d.lines, d.total, subject = subject?.label, sum = d.sum, unit = d.unit)
+        // "More" re-resolves from the matched label, so a mishearing is not heard again.
+        return LookBack(LookBackKind.LOGS, logs = d.lines, logRange = range, logSubject = subject?.label, localReply = reply)
+    }
+
+    /**
+     * "Where have I spent", "how much did I run this week": a breakdown worked out here, the total
+     * first and then each item, largest first, with the logs underneath. For a limit that covers
+     * every item, what is left of it in this period.
+     */
+    private fun amountAnswer(message: String, range: LogRange, evaluator: TargetEvaluator, today: LocalDate): LookBack {
+        val word = ReviewQuestion.amountSubject(message)
+        val subject = LogSubjects.resolve(evaluator, message, word)
+        val only = subject?.targetIds
+        val items = LogDigest.breakdown(evaluator, range, today, only)
+        val lead = when {
+            subject?.heard != null -> "I heard “${asTyped(message, subject.heard)}” and took it as ${subject.label}. "
+            subject == null && word != null -> "No task matches “${asTyped(message, word.substringBefore(' '))}”, so here is everything that adds up. "
+            else -> ""
+        }
+        val left = limitLeft(evaluator, items, only, range, today)?.let { " $it" } ?: ""
+        val d = LogDigest.digest(evaluator, range, today, timeZone, 10, only = only)
+        return LookBack(
+            LookBackKind.LOGS, logs = d.lines, logRange = range, logSubject = subject?.label,
+            localReply = lead + LogDigest.breakdownText(items, range, subject?.label) + left
+        )
+    }
+
+    /**
+     * What is left of the one limit that covers every item in an amount answer, in its current
+     * period, when that period is the range asked about. Null when that is not one clear number.
+     */
+    private fun limitLeft(ev: TargetEvaluator, items: List<AmountItem>, only: Set<String>?, range: LogRange, today: LocalDate): String? {
+        if (items.isEmpty() || (range != LogRange.MONTH && range != LogRange.TODAY)) return null
+        fun covers(limit: Target, id: String): Boolean {
+            var x: Target? = ev.target(id)
+            var guard = 0
+            while (x != null && guard++ < 16) {
+                if (x.id == limit.id) return true
+                x = x.parentId?.let(ev::target)
+            }
+            return false
+        }
+        val limits = ev.targets.filter { t ->
+            t.trackingMode == TrackingMode.STAY_UNDER && t.targetValue != null && (only == null || t.id in only) &&
+                items.all { covers(t, it.targetId) }
+        }
+        // The broadest one: the limit no other candidate sits above.
+        val limit = limits.firstOrNull { l -> limits.none { it.id != l.id && covers(it, l.id) } } ?: return null
+        val e = ev.evaluate(limit.id, today)
+        val len = e.windowStart.daysUntil(e.windowEnd) + 1
+        val (from, _) = LogDigest.span(range, today)
+        val fits = if (range == LogRange.MONTH) e.windowStart == from && len in 28..31 else len == 1
+        if (!fits) return null
+        val cur = e.currentValue ?: return null
+        val goal = e.targetValue ?: return null
+        val period = if (range == LogRange.MONTH) "this month" else "today"
+        return if (cur > goal) {
+            "That is ${InsightEngine.amount(cur - goal, limit.unit)} over the ${InsightEngine.amount(goal, limit.unit)} limit on ${limit.title}."
+        } else {
+            "${InsightEngine.amount(goal - cur, limit.unit)} is left of the ${InsightEngine.amount(goal, limit.unit)} limit on ${limit.title} $period."
+        }
+    }
+
+    /**
+     * Puts titles back where a model wrote a prompt alias ("daily_steps") or a draft ref ("n1")
+     * as a word of its own. An alias that reads the same as its title is left alone.
+     */
+    internal fun scrubAliases(text: String, aliases: Map<String, String>, ev: TargetEvaluator, drafts: Map<String, String>): String {
+        var out = text
+        val names = aliases.mapNotNull { (alias, id) -> ev.target(id)?.title?.let { alias to it } } + drafts.toList()
+        for ((alias, title) in names.sortedByDescending { it.first.length }) {
+            if (alias.length < 2 || alias == title.lowercase()) continue
+            out = Regex("(?<![\\p{L}\\p{N}_])" + Regex.escape(alias) + "(?![\\p{L}\\p{N}_])").replace(out) { title }
+        }
+        return out
+    }
+
+    /** [word] as the user wrote it, for quoting back. */
+    private fun asTyped(message: String, word: String): String =
+        Regex("(?i)\\b" + Regex.escape(word) + "\\b").find(message)?.value ?: word
+
+    /** True when a message supplies what a bare verb was missing: an amount or a task, and no verb of its own. */
+    private fun completesVerb(message: String): Boolean {
+        val text = ReviewQuestion.normalise(message)
+        if (text.isEmpty() || ReviewQuestion.isInstruction(text) || ReviewQuestion.bareLogVerb(message) != null) return false
+        if (ReviewQuestion.logsRequest(message) != null || ReviewQuestion.matches(message)) return false
+        return text.any { it.isDigit() } || namedTarget(store.evaluator(), message) != null
+    }
+
+    /**
+     * "I spent", "I took": nothing to act on yet. Ask one short question, naming a few likely
+     * tasks when the verb points at them (money words at tasks counted in a currency), and read
+     * the next message together with this verb.
+     */
+    private fun askForDetails(message: String, verb: String, evaluator: TargetEvaluator, historyKey: String, history: ArrayDeque<ChatTurn>, at: Instant): MiloTurn {
+        val today = today(at)
+        val money = ReviewQuestion.isMoneyVerb(verb)
+        val candidates = if (money) {
+            evaluator.targets.filter {
+                Units.isCurrency(it.unit) && it.status == TargetStatus.ACTIVE && it.archivedAt == null && evaluator.childrenOf(it.id).isEmpty() &&
+                    evaluator.isSchedulable(it, today)
+            }.sortedBy { it.sortOrder }.map { it.title }.take(3)
+        } else emptyList()
+        val examples = when (candidates.size) {
+            0 -> ""
+            1 -> " For example ${candidates.single()}."
+            else -> " For example " + candidates.dropLast(1).joinToString(", ") + " or " + candidates.last() + "."
+        }
+        val reply = (if (money) "How much, and on what?" else "What was it, and how much?") + examples
+        pendingVerbs[historyKey] = verb
+        history.addLast(ChatTurn(message, reply))
+        while (history.size > 2) history.removeFirst()
+        val record = ChatRecord(id = LogIds.random(), thread = historyKey, at = at, message = message, reply = reply)
+        store.recordChat(record)
+        return MiloTurn(reply = reply, historyId = record.id)
+    }
+
+    /** The longest listed title the message names, if any. */
+    private fun namedTarget(evaluator: TargetEvaluator, message: String): String? =
+        evaluator.targets
+            .filter { it.status != TargetStatus.ARCHIVED && PromptBuilder.namedIn(message, it.title) }
+            .maxByOrNull { it.title.length }?.id
+
+    /** "More": whatever the previous look-back did not show yet. */
+    private fun more(previous: ChatRecord, evaluator: TargetEvaluator, today: LocalDate): LookBack {
+        val shown = previous.findings.map { it.fact }.toSet()
+        return when (previous.lookBack) {
+            LookBackKind.LOGS -> {
+                val range = previous.logRange ?: LogRange.RECENT
+                // Everything shown so far in this run of "more", so each one moves further back.
+                val already = previous.logs.size + (previous.logRange?.let { shownBefore(previous) } ?: 0)
+                // Keep to what the first question was about, if it was about something.
+                val only = previous.logSubject?.let { LogSubjects.resolve(evaluator, it, it)?.targetIds }
+                val d = LogDigest.digest(evaluator, range, today, timeZone, 15, only = only, skip = already)
+                LookBack(
+                    LookBackKind.LOGS, logs = d.lines, logRange = range, logSubject = previous.logSubject,
+                    localReply = LogDigest.reply(range, d.lines, d.total - already, earlier = true)
+                )
+            }
+            LookBackKind.RUNDOWN -> {
+                val all = InsightEngine.rundown(evaluator, today, timeZone, limit = 200)
+                val fresh = all.lines.filter { it.fact !in shown }.take(RUNDOWN_LIMIT)
+                val left = all.lines.count { it.fact !in shown } - fresh.size
+                val reply = when {
+                    fresh.isEmpty() -> "That covers every item."
+                    left > 0 -> "A line on ${fresh.size} more items. $left more are not shown; ask for more to see them."
+                    else -> "A line on the remaining ${fresh.size} items."
+                }
+                LookBack(LookBackKind.RUNDOWN, fresh, localReply = reply)
+            }
+            else -> {
+                val focus = previous.focusTargetId?.takeIf { evaluator.target(it) != null }
+                val all = if (focus != null) {
+                    InsightEngine.forTarget(evaluator, focus, today, timeZone, limit = 12)
+                } else {
+                    InsightEngine.overall(evaluator, today, timeZone, limit = 12)
+                }
+                // Facts already quoted in the reply or shown on the card are not repeated.
+                val fresh = all.filter { it.fact !in shown && !previous.reply.contains(it.fact) }.take(InsightEngine.MAX_FINDINGS)
+                val reply = if (fresh.isEmpty()) {
+                    if (focus == null) "That is everything that stands out right now. Ask about every task for a line on each."
+                    else "That is everything that stands out about ${evaluator.target(focus)?.title ?: "it"} right now."
+                } else {
+                    composeReview(fresh)
+                }
+                LookBack(LookBackKind.REVIEW, fresh, focusTargetId = focus, localReply = reply)
+            }
+        }
+    }
+
+    /** Logs shown by the earlier answers in the same run of "more" before [record]. */
+    private fun shownBefore(record: ChatRecord): Int {
+        val thread = store.chatHistory(record.thread)
+        var i = thread.indexOfFirst { it.id == record.id } - 1
+        var count = 0
+        // Only while each earlier step was itself a logs answer followed by "more".
+        while (i >= 0 && thread[i].lookBack == LookBackKind.LOGS && thread[i + 1].reply.contains(" before those, ")) {
+            count += thread[i].logs.size
+            i--
+        }
+        return count
+    }
+
+    /** "Every task": a line on each tracked item, worked out here, never by a model. */
+    private fun rundown(evaluator: TargetEvaluator, today: LocalDate): LookBack {
+        val r = InsightEngine.rundown(evaluator, today, timeZone, limit = RUNDOWN_LIMIT)
+        val reply = when {
+            r.total == 0 -> "Nothing is being tracked right now."
+            r.lines.size == r.total -> if (r.total == 1) "A line on your one tracked item." else "A line on each of your ${r.total} tracked items."
+            else -> "A line on the ${r.lines.size} of your ${r.total} tracked items with the most to say, and ${r.total - r.lines.size} more; ask for more to see them."
+        }
+        return LookBack(LookBackKind.RUNDOWN, r.lines, localReply = reply)
+    }
+
+    /** A look-back answered here: no model badge, and nothing sent anywhere. */
+    private fun answerLocally(
+        message: String,
+        lookBack: LookBack,
+        reply: String,
+        historyKey: String,
+        history: ArrayDeque<ChatTurn>,
+        at: Instant,
+        note: String
+    ): MiloTurn {
+        history.addLast(ChatTurn(message, reply))
+        while (history.size > 2) history.removeFirst()
+        val record = ChatRecord(
+            id = LogIds.random(),
+            thread = historyKey,
+            at = at,
+            message = message,
+            reply = reply,
+            model = LOCAL_LABEL,
+            findings = lookBack.findings,
+            lookBack = lookBack.kind,
+            focusTargetId = lookBack.focusTargetId,
+            logRange = lookBack.logRange,
+            logSubject = lookBack.logSubject,
+            logs = lookBack.logs
+        )
+        store.recordChat(record)
+        return MiloTurn(
+            reply = reply,
+            historyId = record.id,
+            findings = lookBack.findings,
+            answeredLocally = true,
+            logs = lookBack.logs,
+            lookBack = lookBack.kind,
+            localNote = note
+        )
+    }
+
+    /**
+     * Applies nothing: turns a finding's suggested change into a normal pending card, so it goes
+     * through the same confirm and undo as anything Milo proposes. [threadTargetId] is the task
+     * the conversation is about, if any, so the exchange lands in the right history.
+     */
+    fun proposeChange(change: SuggestedChange, threadTargetId: String? = null): MiloTurn {
+        val at = now()
+        val today = today(at)
+        val action = when (change.kind) {
+            ChangeKind.PAUSE -> AiActionDto(AiActionType.SET_STATUS, ref = change.targetId, status = TargetStatus.PAUSED)
+            ChangeKind.REMINDER_TIMES -> AiActionDto(AiActionType.UPDATE_TARGET, ref = change.targetId, draft = TargetDraft(reminderTimes = change.reminderTimes))
+            ChangeKind.TARGET_VALUE -> AiActionDto(AiActionType.UPDATE_TARGET, ref = change.targetId, draft = TargetDraft(targetValue = change.targetValue))
+            ChangeKind.DAYS_OF_WEEK -> AiActionDto(AiActionType.UPDATE_TARGET, ref = change.targetId, draft = TargetDraft(daysOfWeek = change.daysOfWeek))
+        }
+        val plan = executor.plan(listOf(action), ExecContext(today, at, scopeTargetId = change.targetId, timeZone = timeZone))
+        // Every suggested change waits for a tap, whatever its usual tier.
+        val pending = plan.auto.map { it.copy(tier = RiskTier.PREVIEW) } + plan.pending
+        val reply = if (pending.isEmpty()) {
+            plan.rejected.map { it.reason }.distinct().joinToString(" ").ifBlank { "That is already how it is set." } + " Nothing was changed."
+        } else {
+            "Here is that change. Nothing is saved until you say yes."
+        }
+        val record = ChatRecord(
+            id = LogIds.random(),
+            thread = if (threadTargetId != null) "target:$threadTargetId" else "global",
+            at = at,
+            message = change.label,
+            reply = reply,
+            proposed = pending.map { it.summary },
+            outcome = if (pending.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE
+        )
+        store.recordChat(record)
+        return MiloTurn(reply = reply, pending = pending, rejected = plan.rejected, historyId = record.id)
+    }
+
+    /** Forgets the conversation context kept in memory; call after the stored history is cleared. */
+    fun forgetConversations() {
+        histories.clear()
+        openChoices.clear()
+        pendingVerbs.clear()
     }
 
     /** Applies previewed or confirmed actions from an earlier [MiloTurn.pending]. */
@@ -153,4 +710,44 @@ class Milo(
 
     /** Undoes the given batch, or the most recent one. Works after a restart. */
     fun undo(batchId: String? = null): UndoBatch? = executor.undo(now(), batchId)
+
+    companion object {
+        val THINKING_LEVELS = setOf("MINIMAL", "LOW", "MEDIUM", "HIGH")
+        /** Shown in the history for a review answered from findings without a model. */
+        const val LOCAL_LABEL = "On this device · from your logs"
+        const val SET_ASIDE_LABEL = "On this device · from your logs (cloud reply set aside)"
+
+        /** Shown under a reply made here. */
+        const val LOCAL_NOTE = "Worked out on this device from your logs. Nothing was sent."
+        const val SET_ASIDE_NOTE = "Worked out on this device from your logs. The cloud reply did not quote them, so it was set aside."
+
+        private val FOLLOW_UP_WINDOW = 6.hours
+        private val LOG_ACTIONS = setOf(AiActionType.ADD_LOG, AiActionType.EDIT_LOG, AiActionType.DELETE_LOG)
+        private const val RUNDOWN_LIMIT = 8
+
+        /**
+         * A short, calm answer made from findings alone: two or three facts of different kinds,
+         * most useful first, and at most one suggestion, right after the fact it belongs to. The
+         * card under the reply carries the rest.
+         */
+        fun composeReview(findings: List<Finding>): String {
+            if (findings.isEmpty()) return "There is not enough logged yet to look back on."
+            val pool = findings.filter { it.kind != FindingKind.SNAPSHOT }.ifEmpty { findings }
+            val picked = ArrayList<Finding>()
+            // Different kinds of thing first; then whatever is next, if the answer is still short.
+            for (f in pool) if (picked.size < 3 && picked.none { it.kind == f.kind }) picked += f
+            for (f in pool) if (picked.size < 2 && f !in picked) picked += f
+            val parts = ArrayList<String>()
+            var suggested = false
+            for ((i, f) in picked.withIndex()) {
+                if (i == 2 && parts.sumOf { it.length } + f.fact.length > 360) break
+                parts += f.fact
+                if (!suggested && f.suggestion != null) {
+                    parts += f.suggestion
+                    suggested = true
+                }
+            }
+            return parts.joinToString(" ")
+        }
+    }
 }

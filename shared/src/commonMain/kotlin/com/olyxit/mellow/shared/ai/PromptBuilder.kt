@@ -1,7 +1,10 @@
 package com.olyxit.mellow.shared.ai
 
+import com.olyxit.mellow.shared.connect.HealthMeasures
 import com.olyxit.mellow.shared.engine.EvaluationResult
+import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.model.MiloEmotion
 import com.olyxit.mellow.shared.model.ChatScope
 import com.olyxit.mellow.shared.model.PeriodStatus
 import com.olyxit.mellow.shared.model.Target
@@ -20,7 +23,19 @@ data class PromptRequest(
     val targetId: String? = null,
     val history: List<ChatTurn> = emptyList(),
     /** Plan Builder / Deep Coach: asks for a whole tree of new targets. */
-    val deep: Boolean = false
+    val deep: Boolean = false,
+    /**
+     * A plan Milo proposed earlier that the user has not added yet. When set, the turn is a
+     * change to that draft: the model sees the whole tree and returns only what changes.
+     */
+    val draft: List<Target> = emptyList(),
+    /**
+     * Set for a review question ("how am I doing?"): what the insight engine found, most useful
+     * first. The model is told to answer from these and nothing else.
+     */
+    val findings: List<Finding> = emptyList(),
+    /** This device can read health data, so Milo may connect a task to it. */
+    val healthAvailable: Boolean = false
 )
 
 data class BuiltPrompt(
@@ -54,6 +69,7 @@ object PromptBuilder {
         - "mentions": one short phrase for each separate thing the user says they did or wants changed. Empty for a plain question.
         - "actions": exactly one action for each mention, in the same order. Empty for a plain question.
         - "reply": one or two short friendly sentences, written last. Only claim what the actions do.
+        - "mood": optional, after "reply": how you look saying it, one of ${MiloEmotion.FOR_MODEL.joinToString(", ") { it.name }}. Leave it out when unsure.
         Each action is an object with "type" and only the fields it needs:
         - ADD_LOG: ref, value (the number the user gave; leave out for a simple check-off), dayOffset (0 today, -1 yesterday; leave out for today), slot ("HH:mm", only for a target that lists slots), metrics (only for an exercise set: weight_kg and reps), notes
         - EDIT_LOG, DELETE_LOG: ref, logRef (a log alias such as l1; leave it out for the most recent log), value, notes
@@ -71,17 +87,47 @@ object PromptBuilder {
         - A question such as "what is due today?" or "how am I doing?" changes nothing: use "mentions":[] and "actions":[] and answer in "reply" using the titles and progress from the list.
         - Use UPDATE_MARKDOWN only when the user asks to write or change a note.
         - A new target stands on its own: leave parentRef out unless the user names the listed target it belongs under. durationDays is in days, so 8 weeks is 56.
+        - A part, step, subtask or sub-target of something is a CREATE_TARGET whose draft has parentRef set to the alias of the listed target it goes under. Any listed target can be a parent, including one that is itself a part of another. When a target is in focus and the user says "add a part" or "add a subtask" without naming a parent, parentRef is the alias of the target in focus.
         - trackingMode: CHECKLIST, REACH_TARGET, REACH_DOWN_TO, STAY_UNDER. recurrenceType: ONCE, DAILY, WEEKLY, MONTHLY, N_DAYS, INHERIT. daysOfWeek: MONDAY..SUNDAY.
         - Example: with "groceries | Groceries | ..." and "ibuprofen | Ibuprofen | CHECKLIST | slots 09:00,21:00 | ..." listed, "spent 20 at the supermarket and took my 9am ibuprofen" gives {"mentions":["spent 20 at the supermarket","took 9am ibuprofen"],"actions":[{"type":"ADD_LOG","ref":"groceries","value":20},{"type":"ADD_LOG","ref":"ibuprofen","slot":"09:00"}],"reply":"Logged both."}
         - Example: with "bench_press | Bench Press | ..." listed, "did 8 reps of bench at 60 kg" gives {"mentions":["8 reps of bench at 60 kg"],"actions":[{"type":"ADD_LOG","ref":"bench_press","value":1,"metrics":[{"key":"weight_kg","value":60},{"key":"reps","value":8}]}],"reply":"Logged that set."}
     """.trimIndent()
+
+    /**
+     * The one rule line that lets Milo connect a task to health data, added only where health can
+     * be read. Built from [HealthMeasures] so a new measure needs no prompt change.
+     */
+    internal val HEALTH_RULE: String = run {
+        val sources = HealthMeasures.all.map { it.source.name }
+        val list = sources.dropLast(1).joinToString(", ") + " or " + sources.last()
+        "- If the phone can count it, set draft dataSource: $list. \"10,000 steps a day\" is REACH_TARGET 10000 DAILY, HEALTH_STEPS."
+    }
 
     private val DEEP_INSTRUCTIONS = """
         You are building a complete plan. Return it as CREATE_TARGET actions forming a tree: the root first, parents before children, every draft with its own ref (n1, n2, ...) and children pointing at their parent with parentRef.
         Use overallTargetValue for totals, targetValue for the per-day or per-week pace, startDayOffset and durationDays to place each phase, and the same unit throughout a counted subtree. Keep titles short. Use one mention for the whole plan and put its summary in "reply".
     """.trimIndent()
 
-    private data class Shape(val historyTurns: Int, val detailsLimit: Int, val logLimit: Int, val maxLines: Int)
+    private val REVISE_INSTRUCTIONS = """
+        A draft plan is waiting for the user's approval. It is listed below under "Draft plan" and is not saved yet. The user now wants to change it.
+        Return ONLY the changes, never the whole plan again:
+        - something new: CREATE_TARGET, with parentRef set to the alias of the draft part it goes under (the plan's own alias for a new top-level part)
+        - a part that changes: UPDATE_TARGET with its alias and only the fields that change
+        - a part the user wants gone: DELETE_TARGET with its alias
+        Everything in the draft that the user did not mention stays exactly as it is, including every sub-part. Never recreate, rename or delete a part the user did not ask about.
+    """.trimIndent()
+
+    private val REVIEW_INSTRUCTIONS = """
+        This message asks how things are going. FINDINGS below were worked out from the user's own logs and are correct.
+        - Answer only from FINDINGS and the list. Quote their numbers as written. Never invent a number, a day, a time, a cause or a target.
+        - At most four sentences: the most useful facts first, then at most one or two suggestions, taken only from FINDINGS.
+        - Calm and kind: no exclamation marks, no emoji, no blame.
+        - "mentions" and "actions" stay empty unless the user also asked for a change.
+    """.trimIndent()
+
+    private data class Shape(val historyTurns: Int, val detailsLimit: Int, val logLimit: Int, val maxLines: Int, val findings: Int = MAX_FINDINGS)
+
+    private const val MAX_FINDINGS = 5
 
     private val SHAPES = listOf(
         Shape(MAX_HISTORY_TURNS, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE),
@@ -90,9 +136,19 @@ object PromptBuilder {
         Shape(0, 150, 3, 15)
     )
 
+    // A review turn gives up findings before anything else, then trims like any other turn.
+    private val REVIEW_SHAPES = listOf(
+        Shape(MAX_HISTORY_TURNS, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE, MAX_FINDINGS),
+        Shape(MAX_HISTORY_TURNS, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE, 3),
+        Shape(0, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE, 3),
+        Shape(0, 400, 8, 40, 3),
+        Shape(0, 150, 3, 15, 2)
+    )
+
     fun build(evaluator: TargetEvaluator, request: PromptRequest): BuiltPrompt {
         var last: BuiltPrompt? = null
-        for ((index, shape) in SHAPES.withIndex()) {
+        val shapes = if (request.findings.isNotEmpty()) REVIEW_SHAPES else SHAPES
+        for ((index, shape) in shapes.withIndex()) {
             val built = compose(evaluator, request, shape, trimmed = index > 0)
             last = built
             if (built.estimatedTokens <= request.inputTokenBudget) return built
@@ -122,7 +178,14 @@ object PromptBuilder {
 
         val sb = StringBuilder()
         sb.append(INSTRUCTIONS).append('\n')
-        if (request.deep) sb.append(DEEP_INSTRUCTIONS).append('\n')
+        if (request.healthAvailable) sb.append(HEALTH_RULE).append('\n')
+        if (request.draft.isNotEmpty()) {
+            sb.append(REVISE_INSTRUCTIONS).append('\n')
+        } else if (request.deep) {
+            sb.append(DEEP_INSTRUCTIONS).append('\n')
+        } else if (request.findings.isNotEmpty()) {
+            sb.append(REVIEW_INSTRUCTIONS).append('\n')
+        }
         sb.append("\nToday: ").append(request.today).append(" (").append(request.today.dayOfWeek.name).append(")\n")
 
         val scoped = if (request.scope == ChatScope.TARGET_SCOPED) request.targetId?.let(evaluator::target) else null
@@ -158,10 +221,37 @@ object PromptBuilder {
                     val result = evaluator.evaluate(target.id, request.today)
                     result.isDueOnDate || result.isOverdue
                 }
+            }.let { base ->
+                // Also list any target the message names, wherever it sits in a plan, so the user
+                // can act on a part that is not due today (for example to add a subtask to it).
+                val named = evaluator.targets.filter { it.status != TargetStatus.ARCHIVED && it !in base && namedIn(request.userMessage, it.title) }
+                base + named
             }.take(shape.maxLines)
             sb.append(if (request.deep) "Existing top-level targets (avoid duplicating them):\n" else "Targets due today (alias | title | progress | status):\n")
             if (listed.isEmpty()) sb.append("(none)\n")
             listed.forEach { sb.append(line(evaluator, it, alias(it), request.today)).append('\n') }
+        }
+
+        if (request.draft.isNotEmpty()) {
+            // The whole draft tree, parents before children, so nothing has to be guessed or rebuilt.
+            sb.append("\nDraft plan, not saved yet (alias | title | goal | schedule):\n")
+            val byParent = request.draft.groupBy { it.parentId }
+            val draftIds = request.draft.map { it.id }.toSet()
+            fun walk(t: Target, depth: Int) {
+                if (depth > 12) return
+                sb.append("  ".repeat(depth)).append(draftLine(t, alias(t), request.draft.firstOrNull { it.id == t.parentId }?.title)).append('\n')
+                byParent[t.id].orEmpty().sortedBy { it.sortOrder }.forEach { walk(it, depth + 1) }
+            }
+            request.draft.filter { it.parentId == null || it.parentId !in draftIds }.sortedBy { it.sortOrder }.forEach { walk(it, 0) }
+        }
+
+        if (request.findings.isNotEmpty()) {
+            sb.append("\nFINDINGS (most useful first):\n")
+            request.findings.take(shape.findings).forEach { f ->
+                sb.append("- ").append(f.fact)
+                f.suggestion?.let { sb.append(" Possible step: ").append(it) }
+                sb.append('\n')
+            }
         }
 
         val history = request.history.takeLast(shape.historyTurns)
@@ -204,6 +294,30 @@ object PromptBuilder {
             else -> result.status.name
         }
         return parts.joinToString(" | ")
+    }
+
+    /** True when [message] contains the title, or most of its longer words. */
+    internal fun namedIn(message: String, title: String): Boolean {
+        val text = message.lowercase()
+        val name = title.lowercase().trim()
+        if (name.length >= 3 && name in text) return true
+        val words = name.split(Regex("[^\\p{L}\\p{N}]+")).filter { it.length >= 4 }
+        return words.size >= 2 && words.count { it in text } >= words.size - (if (words.size >= 4) 1 else 0)
+    }
+
+    /** One line for a target that only exists in a draft, so there is no progress to show. */
+    private fun draftLine(target: Target, alias: String, parentTitle: String?): String {
+        val goal = when {
+            target.targetValue != null -> "${target.trackingMode.name} ${number(target.targetValue)}${if (target.unit.isBlank()) "" else " ${target.unit}"}"
+            else -> target.trackingMode.name
+        }
+        val rule = target.recurrence
+        val schedule = buildString {
+            append(rule.type.name)
+            if (rule.daysOfWeek.isNotEmpty()) append(" ").append(rule.daysOfWeek.joinToString(",") { it.name.take(3) })
+            if (rule.daysOfMonth.isNotEmpty()) append(" days ").append(rule.daysOfMonth.sorted().joinToString(","))
+        }
+        return listOf(alias, target.title + if (parentTitle != null) " (in $parentTitle)" else "", goal, schedule).joinToString(" | ")
     }
 
     private fun progress(target: Target, result: EvaluationResult): String {

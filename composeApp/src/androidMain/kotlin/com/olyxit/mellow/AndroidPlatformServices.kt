@@ -27,6 +27,7 @@ import com.google.firebase.remoteconfig.remoteConfigSettings
 import com.olyxit.mellow.shared.ai.AiConfig
 import com.olyxit.mellow.shared.ai.InferenceBridge
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthProvider
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.InMemorySnapshotStorage
@@ -152,6 +153,7 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         mapOf(
             "fast_model" to defaults.fastModel,
             "deep_model" to defaults.deepModel,
+            "cloud_thinking" to defaults.cloudThinking,
             "ios_input_token_budget" to defaults.iosInputTokenBudget,
             "android_input_token_budget" to defaults.androidInputTokenBudget,
             "web_input_token_budget" to defaults.webInputTokenBudget
@@ -166,6 +168,7 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
     return defaults.copy(
         fastModel = text("fast_model", defaults.fastModel),
         deepModel = text("deep_model", defaults.deepModel),
+        cloudThinking = text("cloud_thinking", defaults.cloudThinking),
         iosInputTokenBudget = int("ios_input_token_budget", defaults.iosInputTokenBudget),
         androidInputTokenBudget = int("android_input_token_budget", defaults.androidInputTokenBudget),
         webInputTokenBudget = int("web_input_token_budget", defaults.webInputTokenBudget)
@@ -174,12 +177,20 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
 
 actual fun isOnline(): Boolean = AndroidServices.isOnline()
 
-// Voice, health and local reminders are iOS-only for now (see the build timeline's cut-list).
+// Voice and local reminders are iOS-only for now (see the build timeline's cut-list).
 actual fun voiceAvailable(): Boolean = false
 actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) =
     onDone(null, "Voice input is not available on Android yet.")
 actual fun stopVoice() {}
-actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on Android yet.")
+
+/** Health Connect; asks for permission the first time (see [AndroidHealthConnect]). */
+actual suspend fun readHealth(days: Int): HealthRead = AndroidHealthConnect.read(AndroidServices.appContext, days)
+
+actual fun healthAvailable(): Boolean = AndroidHealthConnect.available(AndroidServices.appContext)
+
+actual fun healthProvider(): HealthProvider? = HealthProvider.HEALTH_CONNECT
+actual fun remindersAvailable(): Boolean = false
+
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on Android yet."
 
 actual fun syncBaseUrl(): String = PRODUCTION_SYNC_URL

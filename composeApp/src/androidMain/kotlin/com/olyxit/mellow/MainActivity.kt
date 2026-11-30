@@ -13,6 +13,7 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         AndroidServices.init(applicationContext)
         AndroidServices.attach(this)
+        AndroidHealthConnect.register(this)
         setContent {
             App()
         }

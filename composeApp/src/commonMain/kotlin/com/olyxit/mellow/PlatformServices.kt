@@ -6,6 +6,7 @@ import com.olyxit.mellow.shared.ai.InferenceException
 import com.olyxit.mellow.shared.ai.InferenceRequest
 import com.olyxit.mellow.shared.ai.InferenceResult
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthProvider
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.SnapshotStorage
@@ -43,6 +44,15 @@ expect fun stopVoice()
 
 /** Reads the last [days] days from the platform health store (asks for permission the first time). */
 expect suspend fun readHealth(days: Int): HealthRead
+
+/** Whether [readHealth] can return anything here. Where false, tasks cannot be connected to health data. */
+expect fun healthAvailable(): Boolean
+
+/** The health store this platform uses, for labels; null where there is none. */
+expect fun healthProvider(): HealthProvider?
+
+/** Whether [scheduleReminders] can schedule anything on this platform. */
+expect fun remindersAvailable(): Boolean
 
 /** Replaces this device's pending local notifications with [reminders]; returns a one-line summary. */
 expect suspend fun scheduleReminders(reminders: List<PlannedReminder>): String
