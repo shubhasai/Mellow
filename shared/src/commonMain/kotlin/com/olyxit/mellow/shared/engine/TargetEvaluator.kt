@@ -54,6 +54,19 @@ data class Occurrence(
     operator fun contains(date: LocalDate): Boolean = date >= windowStart && date <= windowEnd
 }
 
+/** One occurrence with its value and status, from [TargetEvaluator.occurrenceOn]. */
+data class OccurrenceStatus(
+    val occurrence: Occurrence,
+    val value: Double?,
+    val target: Double?,
+    val status: PeriodStatus
+) {
+    val windowStart: LocalDate get() = occurrence.windowStart
+    val windowEnd: LocalDate get() = occurrence.windowEnd
+    val dueDate: LocalDate? get() = occurrence.dueDate
+    val flexible: Boolean get() = occurrence.flexible
+}
+
 private data class OccurrenceEval(val value: Double?, val target: Double?, val status: PeriodStatus)
 
 /**
@@ -136,6 +149,20 @@ class TargetEvaluator(targets: Collection<Target>, logs: Collection<TargetLog>) 
         val source = if (rollupOf(t) == RollupMode.SUM_LOGS) subtreeLogs(t) else logsFor(t.id)
         return aggregate(source, t.aggregation, day)
     }
+
+    /**
+     * The occurrence whose window contains [date] and how it stands as of [today], without the
+     * streak and cycle counts [evaluate] works out. Null when nothing is scheduled then.
+     */
+    fun occurrenceOn(targetId: String, date: LocalDate, today: LocalDate = date): OccurrenceStatus? {
+        val t = byId[targetId] ?: return null
+        val occ = occurrenceAt(t, date) ?: return null
+        val ev = evalOccurrence(t, occ, today)
+        return OccurrenceStatus(occ, ev.value?.let(::round2), ev.target, ev.status)
+    }
+
+    /** The schedule type that applies: INHERIT without a parent behaves as ONCE. */
+    fun recurrenceOf(t: Target): RecurrenceType = effectiveType(t)
 
     /** True when at least one direct child has an occurrence in the window containing [date]. */
     fun hasChildOccurrences(targetId: String, date: LocalDate, today: LocalDate = date): Boolean {

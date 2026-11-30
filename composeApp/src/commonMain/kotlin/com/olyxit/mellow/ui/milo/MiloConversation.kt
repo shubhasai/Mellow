@@ -32,6 +32,8 @@ import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.ai.RiskTier
 import com.olyxit.mellow.shared.ai.RouteBlock
+import com.olyxit.mellow.shared.engine.Finding
+import com.olyxit.mellow.shared.engine.SuggestedChange
 import com.olyxit.mellow.shared.model.Engine
 import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.ui.components.MellowIcons
@@ -64,7 +66,9 @@ internal class EntryActions(
     val onOpenMiloSettings: () -> Unit,
     /** Null when Milo is not scoped to a task: no "Save to notes". */
     val onSaveToNotes: ((MiloEntry) -> Unit)?,
-    val onOpenNotes: (() -> Unit)?
+    val onOpenNotes: (() -> Unit)?,
+    /** A finding's suggested change was tapped: show it as a normal card to confirm. */
+    val onSuggestedChange: (MiloEntry, SuggestedChange) -> Unit
 )
 
 /** The badge label without its leading emoji: "On-device · Gemini Nano". */
@@ -199,6 +203,14 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
         }
     )
 
+    if (showFindings(turn)) {
+        FindingsCard(
+            turn.findings,
+            proposed = entry.proposedChanges,
+            onChange = { actions.onSuggestedChange(entry, it) }
+        )
+    }
+
     if (turn.applied.isNotEmpty()) {
         Well {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -224,6 +236,43 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
     }
 
     turn.badge?.let { ModelBadge(it) }
+    // Answered from the findings alone: say where, as plainly as the badge would.
+    if (turn.answeredLocally) Muted("Worked out on this device from your logs. Nothing was sent.")
+}
+
+/** Worth a card unless it would only repeat the reply word for word with nothing to tap. */
+private fun showFindings(turn: MiloTurn): Boolean =
+    turn.findings.any { it.change != null || !turn.reply.contains(it.fact) || (it.suggestion != null && !turn.reply.contains(it.suggestion!!)) }
+
+/**
+ * What the logs show, as a quiet card under Milo's reply: each fact on its own, its suggestion
+ * beneath it in muted text, and where a finding is a concrete edit, one small button that shows
+ * that edit as a normal card to confirm. Nothing changes from here without that second tap.
+ */
+@Composable
+internal fun FindingsCard(findings: List<Finding>, proposed: Set<String> = emptySet(), onChange: ((SuggestedChange) -> Unit)? = null) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        Text("What your logs show", style = MellowTheme.type.label)
+        findings.forEach { f ->
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(f.fact, style = MellowTheme.type.body)
+                f.suggestion?.let { Muted(it) }
+                val change = f.change
+                if (change != null && onChange != null) {
+                    Box(Modifier.padding(top = 4.dp)) {
+                        if (change.label in proposed) {
+                            Muted("Shown below to confirm")
+                        } else {
+                            SmallPillButton(change.label, { onChange(change) }, filled = false)
+                        }
+                    }
+                }
+            }
+        }
+    }
 }
 
 @Composable

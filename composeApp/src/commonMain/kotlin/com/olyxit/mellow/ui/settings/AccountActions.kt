@@ -54,6 +54,8 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
     result.error?.let { return AccountChange.Failed(it) }
     if (signingOut) {
         app.mutate { clearForFreshPull() }
+        // Signed out means starting over: back to the welcome and sign-in screens.
+        app.showOnboardingAgain()
         return AccountChange.SignedOut
     }
     app.changed()

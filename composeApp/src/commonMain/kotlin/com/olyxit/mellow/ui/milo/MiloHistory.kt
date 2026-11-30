@@ -3,6 +3,7 @@ package com.olyxit.mellow.ui.milo
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -54,6 +55,15 @@ internal fun HistoryExchange(record: ChatRecord, taskTitle: String? = null, comp
                 maxLines = if (compact) 2 else Int.MAX_VALUE,
                 overflow = TextOverflow.Ellipsis
             )
+            // What the logs showed at the time, for a look-back question.
+            if (!compact && record.findings.isNotEmpty()) {
+                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    record.findings.forEach { f ->
+                        Text("· ${f.fact}", style = MellowTheme.type.bodySmall.copy(color = MellowColors.Label))
+                        f.suggestion?.let { Text("  $it", style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)) }
+                    }
+                }
+            }
             val lines = record.changes + record.proposed
             if (lines.isNotEmpty()) {
                 val shown = if (compact) lines.take(2) else lines

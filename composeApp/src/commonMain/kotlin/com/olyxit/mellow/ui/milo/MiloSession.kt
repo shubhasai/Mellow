@@ -30,6 +30,9 @@ internal class MiloEntry(val message: String, val deep: Boolean) {
     var consentDeclined by mutableStateOf(false)
     var savedToNotes by mutableStateOf(false)
 
+    /** Labels of the findings' suggested changes already shown as a card to confirm. */
+    var proposedChanges by mutableStateOf(emptySet<String>())
+
     val thinking: Boolean get() = turn == null && failed == null
 }
 

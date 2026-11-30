@@ -1,5 +1,6 @@
 package com.olyxit.mellow.shared.store
 
+import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.TargetEvaluator
 import com.olyxit.mellow.shared.model.LogIds
 import com.olyxit.mellow.shared.model.SyncRequest
@@ -83,7 +84,9 @@ data class ChatRecord(
     val outcome: ChatOutcome = ChatOutcome.NONE,
     /** Where it ran, e.g. "On-device · Apple Intelligence" or "Cloud · deep". */
     val model: String? = null,
-    val deep: Boolean = false
+    val deep: Boolean = false,
+    /** For a review question: what the logs showed at the time. */
+    val findings: List<Finding> = emptyList()
 )
 
 @Serializable

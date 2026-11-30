@@ -676,4 +676,108 @@ class AiLayerTest {
         reopened.clearForFreshPull()
         assertTrue(reopened.chatHistory().isEmpty())
     }
+
+    // ------------------------------------------------------------------ review questions
+
+    @Test
+    fun reviewQuestion_isToldApartFromQuestionsAndLogs() {
+        listOf(
+            "How am I doing?", "how’s it going with Vitamin D", "What do you notice?", "Any suggestions?",
+            "How can I improve?", "Why do I keep missing Vitamin D?", "Review my week", "Suggest an improvement",
+            "How am I doing on this?", "am I on track", "Any patterns in my sleep?"
+        ).forEach { assertTrue(ReviewQuestion.matches(it), it) }
+        listOf(
+            "What is due today?", "Spent 15 on lunch", "Log 3 pages", "Add a note: improve the form",
+            "Build me a plan to improve my running", "Did 8 reps of bench at 60 kg", "Move Vitamin D to tomorrow", "hi", ""
+        ).forEach { assertFalse(ReviewQuestion.matches(it), it) }
+    }
+
+    @Test
+    fun milo_reviewQuestion_putsFindingsInThePromptAndReturnsThem() = runTest {
+        val storage = InMemorySnapshotStorage()
+        val store = seededStore(storage)
+        val bridge = FakeBridge { InferenceResult("""{"mentions":[],"actions":[],"reply":"Mostly steady."}""", InferenceSource.ON_DEVICE) }
+        val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
+
+        val turn = milo.send("How am I doing?")
+        val prompt = bridge.requests.single().prompt
+        assertTrue("FINDINGS" in prompt)
+        assertTrue("Answer only from FINDINGS" in prompt)
+        assertTrue(turn.findings.isNotEmpty())
+        assertTrue(prompt.contains(turn.findings.first().fact))
+        assertTrue(turn.estimatedPromptTokens <= 2500, "a review prompt must fit the on-device budget, was ${turn.estimatedPromptTokens}")
+        assertEquals("Mostly steady.", turn.reply)
+        assertFalse(turn.answeredLocally)
+
+        // The findings are kept with the exchange and survive a restart.
+        assertEquals(turn.findings, LocalStore(storage).chatHistory("global").single().findings)
+
+        // A scoped review looks at that task only.
+        val scoped = milo.send("How am I doing on this?", scope = ChatScope.TARGET_SCOPED, targetId = "seed-meds-vitamin-d")
+        assertTrue(scoped.findings.isNotEmpty())
+        assertTrue(scoped.findings.all { it.targetId == "seed-meds-vitamin-d" })
+    }
+
+    @Test
+    fun milo_loggingMessage_getsNoFindings() = runTest {
+        val store = seededStore()
+        val bridge = FakeBridge { InferenceResult("""{"mentions":[],"actions":[],"reply":"Nothing to log."}""", InferenceSource.ON_DEVICE) }
+        val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
+        val turn = milo.send("Spent 15 on lunch")
+        assertFalse("FINDINGS" in bridge.requests.single().prompt)
+        assertTrue(turn.findings.isEmpty())
+        milo.send("What is due today?")
+        assertFalse("FINDINGS" in bridge.requests.last().prompt)
+    }
+
+    @Test
+    fun milo_reviewWithoutAModel_answersFromFindingsOnTheDevice() = runTest {
+        val store = seededStore()
+        val none = FakeBridge { throw InferenceException(InferenceException.Kind.ON_DEVICE_UNAVAILABLE, "no model") }
+        val milo = Milo(store, none, Platform.ANDROID, now = { now }, timeZone = UTC)
+
+        val turn = milo.send("What do you notice?")
+        assertTrue(turn.answeredLocally)
+        assertNull(turn.badge)
+        assertNull(turn.error)
+        assertTrue(turn.findings.isNotEmpty())
+        assertEquals(Milo.composeReview(turn.findings), turn.reply)
+        assertTrue(turn.reply.startsWith(turn.findings.first { it.kind != com.olyxit.mellow.shared.engine.FindingKind.SNAPSHOT }.fact))
+        assertFalse('!' in turn.reply)
+        assertEquals(Milo.LOCAL_LABEL, store.chatHistory("global").single().model)
+
+        // Anything else still says the model is unavailable.
+        assertTrue(milo.send("Spent 15 on lunch").reply.contains("nothing left your device"))
+    }
+
+    @Test
+    fun milo_suggestedChange_goesThroughConfirmAndUndo() {
+        val store = seededStore()
+        val milo = Milo(store, FakeBridge { error("not called") }, Platform.IOS, now = { now }, timeZone = UTC)
+        val change = com.olyxit.mellow.shared.engine.SuggestedChange(
+            com.olyxit.mellow.shared.engine.ChangeKind.REMINDER_TIMES, "seed-meds-vitamin-d", "Move the reminder to 19:00",
+            reminderTimes = listOf("19:00")
+        )
+        val turn = milo.proposeChange(change, threadTargetId = "seed-meds-vitamin-d")
+        assertEquals(1, turn.pending.size)
+        assertEquals(listOf("09:00"), store.target("seed-meds-vitamin-d")!!.reminderTimes)
+
+        val batch = assertNotNull(milo.confirm(turn.pending))
+        assertEquals(listOf("19:00"), store.target("seed-meds-vitamin-d")!!.reminderTimes)
+        milo.undo(batch.id)
+        assertEquals(listOf("09:00"), store.target("seed-meds-vitamin-d")!!.reminderTimes)
+        assertEquals("Move the reminder to 19:00", store.chatHistory("target:seed-meds-vitamin-d").single().message)
+
+        val pause = milo.proposeChange(change.copy(kind = com.olyxit.mellow.shared.engine.ChangeKind.PAUSE, label = "Pause it"))
+        assertNotNull(milo.confirm(pause.pending))
+        assertEquals(TargetStatus.PAUSED, store.target("seed-meds-vitamin-d")!!.status)
+    }
+
+    @Test
+    fun seededData_reviewFindingsReadCalmly() {
+        val store = seededStore()
+        val found = com.olyxit.mellow.shared.engine.InsightEngine.overall(store.evaluator(), today, UTC, limit = 20)
+        assertTrue(found.isNotEmpty())
+        assertTrue(found.none { '!' in it.fact || '!' in (it.suggestion ?: "") })
+    }
 }

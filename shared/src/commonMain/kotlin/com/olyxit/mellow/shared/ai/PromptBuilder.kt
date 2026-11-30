@@ -1,6 +1,7 @@
 package com.olyxit.mellow.shared.ai
 
 import com.olyxit.mellow.shared.engine.EvaluationResult
+import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.TargetEvaluator
 import com.olyxit.mellow.shared.model.ChatScope
 import com.olyxit.mellow.shared.model.PeriodStatus
@@ -25,7 +26,12 @@ data class PromptRequest(
      * A plan Milo proposed earlier that the user has not added yet. When set, the turn is a
      * change to that draft: the model sees the whole tree and returns only what changes.
      */
-    val draft: List<Target> = emptyList()
+    val draft: List<Target> = emptyList(),
+    /**
+     * Set for a review question ("how am I doing?"): what the insight engine found, most useful
+     * first. The model is told to answer from these and nothing else.
+     */
+    val findings: List<Finding> = emptyList()
 )
 
 data class BuiltPrompt(
@@ -96,7 +102,17 @@ object PromptBuilder {
         Everything in the draft that the user did not mention stays exactly as it is, including every sub-part. Never recreate, rename or delete a part the user did not ask about.
     """.trimIndent()
 
-    private data class Shape(val historyTurns: Int, val detailsLimit: Int, val logLimit: Int, val maxLines: Int)
+    private val REVIEW_INSTRUCTIONS = """
+        This message asks how things are going. FINDINGS below were worked out from the user's own logs and are correct.
+        - Answer only from FINDINGS and the list. Quote their numbers as written. Never invent a number, a day, a time, a cause or a target.
+        - At most four sentences: the most useful facts first, then at most one or two suggestions, taken only from FINDINGS.
+        - Calm and kind: no exclamation marks, no emoji, no blame.
+        - "mentions" and "actions" stay empty unless the user also asked for a change.
+    """.trimIndent()
+
+    private data class Shape(val historyTurns: Int, val detailsLimit: Int, val logLimit: Int, val maxLines: Int, val findings: Int = MAX_FINDINGS)
+
+    private const val MAX_FINDINGS = 5
 
     private val SHAPES = listOf(
         Shape(MAX_HISTORY_TURNS, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE),
@@ -105,9 +121,19 @@ object PromptBuilder {
         Shape(0, 150, 3, 15)
     )
 
+    // A review turn gives up findings before anything else, then trims like any other turn.
+    private val REVIEW_SHAPES = listOf(
+        Shape(MAX_HISTORY_TURNS, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE, MAX_FINDINGS),
+        Shape(MAX_HISTORY_TURNS, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE, 3),
+        Shape(0, DETAILS_LIMIT, LOG_LIMIT, Int.MAX_VALUE, 3),
+        Shape(0, 400, 8, 40, 3),
+        Shape(0, 150, 3, 15, 2)
+    )
+
     fun build(evaluator: TargetEvaluator, request: PromptRequest): BuiltPrompt {
         var last: BuiltPrompt? = null
-        for ((index, shape) in SHAPES.withIndex()) {
+        val shapes = if (request.findings.isNotEmpty()) REVIEW_SHAPES else SHAPES
+        for ((index, shape) in shapes.withIndex()) {
             val built = compose(evaluator, request, shape, trimmed = index > 0)
             last = built
             if (built.estimatedTokens <= request.inputTokenBudget) return built
@@ -141,6 +167,8 @@ object PromptBuilder {
             sb.append(REVISE_INSTRUCTIONS).append('\n')
         } else if (request.deep) {
             sb.append(DEEP_INSTRUCTIONS).append('\n')
+        } else if (request.findings.isNotEmpty()) {
+            sb.append(REVIEW_INSTRUCTIONS).append('\n')
         }
         sb.append("\nToday: ").append(request.today).append(" (").append(request.today.dayOfWeek.name).append(")\n")
 
@@ -201,6 +229,15 @@ object PromptBuilder {
             request.draft.filter { it.parentId == null || it.parentId !in draftIds }.sortedBy { it.sortOrder }.forEach { walk(it, 0) }
         }
 
+        if (request.findings.isNotEmpty()) {
+            sb.append("\nFINDINGS (most useful first):\n")
+            request.findings.take(shape.findings).forEach { f ->
+                sb.append("- ").append(f.fact)
+                f.suggestion?.let { sb.append(" Possible step: ").append(it) }
+                sb.append('\n')
+            }
+        }
+
         val history = request.history.takeLast(shape.historyTurns)
         if (history.isNotEmpty()) {
             // Phrased as finished business: a small model otherwise acts on the old message again.
@@ -244,7 +281,7 @@ object PromptBuilder {
     }
 
     /** True when [message] contains the title, or most of its longer words. */
-    private fun namedIn(message: String, title: String): Boolean {
+    internal fun namedIn(message: String, title: String): Boolean {
         val text = message.lowercase()
         val name = title.lowercase().trim()
         if (name.length >= 3 && name in text) return true

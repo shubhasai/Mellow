@@ -247,7 +247,7 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         onboarding = false
     }
 
-    /** Developer tools: shows the flow again without touching any data. */
+    /** After signing out, and from the Debug screen: shows the flow again without touching any data. */
     fun showOnboardingAgain() {
         store.setSetting(KEY_ONBOARDED, "")
         onboarding = true
@@ -256,11 +256,12 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     /** Called once when the app opens. */
     suspend fun start() {
         // The first-run flow is for a new install: nothing stored yet and never finished. A device
-        // that already has data (or opened an earlier build, which set [KEY_FIRST_RUN]) is an
-        // existing install and skips it. An empty store later on (after signing out, say) does
-        // not bring it back, because the flag stays set.
+        // that already has data is an existing install and skips it. Signing out resets the flag, so the flow shows again.
         val onboarded = store.setting(KEY_ONBOARDED) == DONE
-        if (!onboarded && (!store.isEmpty() || store.setting(KEY_FIRST_RUN) != null)) {
+        // Only a flag that was never written counts as "existing install"; one that was reset
+        // (sign-out, or the Debug screen) shows the flow again, also after a restart.
+        val neverSet = store.setting(KEY_ONBOARDED) == null
+        if (neverSet && !store.isEmpty()) {
             store.setSetting(KEY_ONBOARDED, DONE)
             onboarding = false
         } else {
@@ -275,8 +276,9 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         private const val KEY_CONSENT = "cloudConsent"
         private const val KEY_MODEL = "modelChoice"
         /** Set by earlier builds on their first open (they seeded the demo plans then). */
-        private const val KEY_FIRST_RUN = "firstRun"
-        private const val KEY_ONBOARDED = "onboarded"
+        // "onboarded" was the key in the first build of the flow; it marked signed-out, empty
+        // installs as finished, so it is no longer read.
+        private const val KEY_ONBOARDED = "onboardingFinished"
         private const val DONE = "done"
 
         fun create(scope: CoroutineScope): AppState {

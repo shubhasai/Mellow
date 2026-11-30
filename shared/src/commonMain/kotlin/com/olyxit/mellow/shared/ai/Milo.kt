@@ -1,12 +1,20 @@
 package com.olyxit.mellow.shared.ai
 
+import com.olyxit.mellow.shared.engine.ChangeKind
+import com.olyxit.mellow.shared.engine.Finding
+import com.olyxit.mellow.shared.engine.FindingKind
+import com.olyxit.mellow.shared.engine.InsightEngine
+import com.olyxit.mellow.shared.engine.SuggestedChange
+import com.olyxit.mellow.shared.engine.TargetEvaluator
 import com.olyxit.mellow.shared.model.ChatScope
 import com.olyxit.mellow.shared.model.CloudConsent
 import com.olyxit.mellow.shared.model.LogIds
+import com.olyxit.mellow.shared.model.TargetStatus
 import com.olyxit.mellow.shared.store.ChatOutcome
 import com.olyxit.mellow.shared.store.ChatRecord
 import com.olyxit.mellow.shared.store.LocalStore
 import com.olyxit.mellow.shared.store.UndoBatch
+import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
 import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
@@ -56,7 +64,11 @@ data class MiloTurn(
     /** Actions the parser had to skip because they were malformed. */
     val droppedActions: Int = 0,
     /** The id of this exchange in the local history, when it was recorded. */
-    val historyId: String? = null
+    val historyId: String? = null,
+    /** For a review question: what the logs show, most useful first, worked out without a model. */
+    val findings: List<Finding> = emptyList(),
+    /** The reply was put together from [findings] on this device, without a language model. */
+    val answeredLocally: Boolean = false
 )
 
 /**
@@ -109,6 +121,10 @@ class Milo(
 
         val at = now()
         val today = today(at)
+        val evaluator = store.evaluator()
+        // A review question gets findings worked out from the logs, so the answer rests on real numbers.
+        val review = !deep && revising.isEmpty() && ReviewQuestion.matches(message)
+        val findings = if (review) findingsFor(evaluator, message, scope, targetId, today) else emptyList()
         // The draft as it stands: later writes to the same target win, removed parts are gone.
         val draftTargets = LinkedHashMap<String, com.olyxit.mellow.shared.model.Target>()
             .apply { revising.forEach { action -> action.targetWrites.forEach { put(it.id, it) } } }
@@ -119,8 +135,8 @@ class Milo(
             ArrayDeque(store.chatHistory(historyKey).takeLast(2).map { ChatTurn(it.message, it.reply) })
         }
         val prompt = PromptBuilder.build(
-            store.evaluator(),
-            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep, draftTargets)
+            evaluator,
+            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep, draftTargets, findings)
         )
 
         // Constrain references to the aliases this prompt actually lists.
@@ -141,7 +157,12 @@ class Milo(
                     throw e
                 }
             }
-        } catch (e: InferenceException) {
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            // A review can still be answered from the findings alone; nothing leaves the device.
+            if (findings.isNotEmpty()) return answerLocally(message, findings, historyKey, history, at, prompt.estimatedTokens)
+            if (e !is InferenceException) throw e
             val text = when (e.kind) {
                 InferenceException.Kind.ON_DEVICE_UNAVAILABLE ->
                     "The on-device model isn't available right now, so nothing left your device. You can still log by hand."
@@ -167,6 +188,7 @@ class Milo(
         val nothingAccepted = plan.auto.isEmpty() && plan.pending.isEmpty() && plan.rejected.isNotEmpty()
         val reply = when {
             nothingAccepted -> plan.rejected.map { it.reason }.distinct().joinToString(" ") + " Nothing was changed."
+            findings.isNotEmpty() && parsed.response.reply.isBlank() && plan.auto.isEmpty() -> composeReview(findings)
             else -> parsed.response.reply.ifBlank { if (plan.auto.isNotEmpty()) "Done." else "I didn't catch anything to change." }
         }
         history.addLast(ChatTurn(message, reply))
@@ -184,7 +206,8 @@ class Milo(
             proposed = plan.pending.map { it.summary },
             outcome = if (plan.pending.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE,
             model = badge.label.dropWhile { !it.isLetter() },
-            deep = deep
+            deep = deep,
+            findings = findings
         )
         store.recordChat(record)
 
@@ -198,8 +221,91 @@ class Milo(
             estimatedPromptTokens = prompt.estimatedTokens,
             rawModelText = result.text,
             droppedActions = parsed.droppedActions,
-            historyId = record.id
+            historyId = record.id,
+            findings = findings
         )
+    }
+
+    /**
+     * The findings for a review question: the task in focus, a listed task the message names,
+     * or everything.
+     */
+    private fun findingsFor(evaluator: TargetEvaluator, message: String, scope: ChatScope, targetId: String?, today: LocalDate): List<Finding> {
+        val focus = targetId?.takeIf { scope == ChatScope.TARGET_SCOPED && evaluator.target(it) != null }
+            ?: evaluator.targets
+                .filter { it.status != TargetStatus.ARCHIVED && PromptBuilder.namedIn(message, it.title) }
+                .maxByOrNull { it.title.length }?.id
+        return if (focus != null) {
+            InsightEngine.forTarget(evaluator, focus, today, timeZone)
+        } else {
+            InsightEngine.overall(evaluator, today, timeZone)
+        }
+    }
+
+    /** A review answered without a model: no badge, nothing sent anywhere. */
+    private fun answerLocally(
+        message: String,
+        findings: List<Finding>,
+        historyKey: String,
+        history: ArrayDeque<ChatTurn>,
+        at: Instant,
+        estimatedTokens: Int
+    ): MiloTurn {
+        val reply = composeReview(findings)
+        history.addLast(ChatTurn(message, reply))
+        while (history.size > 2) history.removeFirst()
+        val record = ChatRecord(
+            id = LogIds.random(),
+            thread = historyKey,
+            at = at,
+            message = message,
+            reply = reply,
+            model = LOCAL_LABEL,
+            findings = findings
+        )
+        store.recordChat(record)
+        return MiloTurn(
+            reply = reply,
+            estimatedPromptTokens = estimatedTokens,
+            historyId = record.id,
+            findings = findings,
+            answeredLocally = true
+        )
+    }
+
+    /**
+     * Applies nothing: turns a finding's suggested change into a normal pending card, so it goes
+     * through the same confirm and undo as anything Milo proposes. [threadTargetId] is the task
+     * the conversation is about, if any, so the exchange lands in the right history.
+     */
+    fun proposeChange(change: SuggestedChange, threadTargetId: String? = null): MiloTurn {
+        val at = now()
+        val today = today(at)
+        val action = when (change.kind) {
+            ChangeKind.PAUSE -> AiActionDto(AiActionType.SET_STATUS, ref = change.targetId, status = TargetStatus.PAUSED)
+            ChangeKind.REMINDER_TIMES -> AiActionDto(AiActionType.UPDATE_TARGET, ref = change.targetId, draft = TargetDraft(reminderTimes = change.reminderTimes))
+            ChangeKind.TARGET_VALUE -> AiActionDto(AiActionType.UPDATE_TARGET, ref = change.targetId, draft = TargetDraft(targetValue = change.targetValue))
+            ChangeKind.DAYS_OF_WEEK -> AiActionDto(AiActionType.UPDATE_TARGET, ref = change.targetId, draft = TargetDraft(daysOfWeek = change.daysOfWeek))
+        }
+        val plan = executor.plan(listOf(action), ExecContext(today, at, scopeTargetId = change.targetId, timeZone = timeZone))
+        // Every suggested change waits for a tap, whatever its usual tier.
+        val pending = plan.auto.map { it.copy(tier = RiskTier.PREVIEW) } + plan.pending
+        val reply = if (pending.isEmpty()) {
+            plan.rejected.map { it.reason }.distinct().joinToString(" ").ifBlank { "That is already how it is set." } + " Nothing was changed."
+        } else {
+            "Here is that change. Nothing is saved until you say yes."
+        }
+        val record = ChatRecord(
+            id = LogIds.random(),
+            thread = if (threadTargetId != null) "target:$threadTargetId" else "global",
+            at = at,
+            message = change.label,
+            reply = reply,
+            proposed = pending.map { it.summary },
+            outcome = if (pending.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE
+        )
+        store.recordChat(record)
+        return MiloTurn(reply = reply, pending = pending, rejected = plan.rejected, historyId = record.id)
     }
 
     /** Forgets the conversation context kept in memory; call after the stored history is cleared. */
@@ -210,4 +316,32 @@ class Milo(
 
     /** Undoes the given batch, or the most recent one. Works after a restart. */
     fun undo(batchId: String? = null): UndoBatch? = executor.undo(now(), batchId)
+
+    companion object {
+        /** Shown in the history for a review answered from findings without a model. */
+        const val LOCAL_LABEL = "On this device · from your logs"
+
+        /**
+         * A short, calm answer made from findings alone: the two most useful facts and, if there
+         * is one, a single suggestion. Used when no model can answer.
+         */
+        fun composeReview(findings: List<Finding>): String {
+            if (findings.isEmpty()) return "There is not enough logged yet to look back on."
+            val pool = findings.filter { it.kind != FindingKind.SNAPSHOT }.ifEmpty { findings }
+            // Two different kinds of thing read better than two of the same.
+            val first = pool.first()
+            val second = pool.drop(1).firstOrNull { it.kind != first.kind } ?: pool.getOrNull(1)
+            val parts = ArrayList<String>()
+            var suggested = false
+            for (f in listOfNotNull(first, second)) {
+                parts += f.fact
+                // One suggestion at most, right after the fact it belongs to.
+                if (!suggested && f.suggestion != null) {
+                    parts += f.suggestion
+                    suggested = true
+                }
+            }
+            return parts.joinToString(" ")
+        }
+    }
 }

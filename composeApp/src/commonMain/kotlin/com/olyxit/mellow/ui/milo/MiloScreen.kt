@@ -228,7 +228,16 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
                 e.savedToNotes = true
             }
         },
-        onOpenNotes = if (target == null) null else { { nav.push(Route.TargetNotes(target.id)) } }
+        onOpenNotes = if (target == null) null else { { nav.push(Route.TargetNotes(target.id)) } },
+        onSuggestedChange = { e, change ->
+            if (!isBusy() && change.label !in e.proposedChanges) {
+                e.proposedChanges = e.proposedChanges + change.label
+                // The same preview card, confirm and undo as anything else Milo proposes.
+                val entry = MiloEntry(change.label, deep = false)
+                entry.turn = app.milo.proposeChange(change, targetId)
+                session.entries += entry
+            }
+        }
     )
 
     val typed = input.text.trim()
@@ -288,6 +297,7 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
                     app = app,
                     planMode = planMode,
                     typed = typed,
+                    onAsk = { send(it) },
                     onBuildPlan = {
                         if (typed.isNotEmpty()) send(typed, forceDeep = true) else {
                             planMode = true
@@ -326,7 +336,7 @@ private fun MiloHeader(subtitle: String, onStartOver: (() -> Unit)?, modelLabel:
 
 /** Mock Milo 2: quick logs for today, then the two ways to make a plan. */
 @Composable
-private fun OpeningContent(app: AppState, planMode: Boolean, onBuildPlan: () -> Unit, typed: String = "") {
+private fun OpeningContent(app: AppState, planMode: Boolean, onBuildPlan: () -> Unit, onAsk: (String) -> Unit, typed: String = "") {
     val nav = LocalNavigator.current
     val quick = quickLogs(app.evaluator, app.today())
     // On a wide panel the quick logs and the ways to make a plan sit side by side.
@@ -356,6 +366,22 @@ private fun OpeningContent(app: AppState, planMode: Boolean, onBuildPlan: () -> 
         },
         end = {
             Column {
+                // Looking back is only ever on request: two quiet rows, nothing volunteered.
+                if (!planMode) {
+                    SectionLabel("Look back")
+                    ListRow(
+                        title = "How am I doing?",
+                        subtitle = "What your logs show, in a few lines",
+                        onClick = { onAsk("How am I doing?") },
+                        trailing = { Chevron() }
+                    )
+                    ListRow(
+                        title = "What do you notice?",
+                        subtitle = "Patterns in when and how often",
+                        onClick = { onAsk("What do you notice?") },
+                        trailing = { Chevron() }
+                    )
+                }
                 SectionLabel("Make a plan")
                 ListRow(
                     title = "Build a plan with Milo",
@@ -420,6 +446,7 @@ private fun TaskSuggestions(title: String, onSend: (String) -> Unit, onNote: () 
     MiloBubble("You're on $title. What would you like?")
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SuggestionRow("How am I doing on this?") { onSend("How am I doing on this?") }
+        SuggestionRow("What do you notice?") { onSend("What do you notice about this?") }
         SuggestionRow("Suggest an improvement") { onSend("Suggest an improvement") }
         SuggestionRow("Add a note") { onNote() }
     }
