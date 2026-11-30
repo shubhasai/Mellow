@@ -1,5 +1,6 @@
 package com.olyxit.mellow.shared.store
 
+import com.olyxit.mellow.shared.ai.DayLine
 import com.olyxit.mellow.shared.ai.LogLine
 import com.olyxit.mellow.shared.ai.LogRange
 import com.olyxit.mellow.shared.ai.LookBackKind
@@ -122,7 +123,10 @@ data class ChatRecord(
     val asked: String? = null,
     val askedOptions: List<String> = emptyList(),
     /** The option picked; null with outcome DISMISSED for "none of these". */
-    val picked: String? = null
+    val picked: String? = null,
+    /** For a "what is left today" answer: the lines shown, and how many came before them ("more"). */
+    val dayLines: List<DayLine> = emptyList(),
+    val dayOffset: Int = 0
 )
 
 /**

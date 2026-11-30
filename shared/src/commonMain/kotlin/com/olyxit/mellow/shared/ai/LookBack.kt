@@ -1,9 +1,16 @@
 package com.olyxit.mellow.shared.ai
 
+import com.olyxit.mellow.shared.engine.DayRow
+import com.olyxit.mellow.shared.engine.EvaluationResult
 import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.InsightEngine
 import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.engine.TodayPlan
 import com.olyxit.mellow.shared.model.Aggregation
+import com.olyxit.mellow.shared.model.DataSource
+import com.olyxit.mellow.shared.model.PeriodStatus
+import com.olyxit.mellow.shared.model.RecurrenceType
+import com.olyxit.mellow.shared.model.RollupMode
 import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.shared.model.TargetLog
 import com.olyxit.mellow.shared.model.TargetStatus
@@ -26,7 +33,152 @@ enum class LookBackKind {
     RUNDOWN,
 
     /** A list of logs. */
-    LOGS
+    LOGS,
+
+    /** What is left to do today. */
+    TODAY
+}
+
+/** One thing still to do today, as shown in a "what is left today" answer. */
+@Serializable
+data class DayLine(
+    val targetId: String,
+    val title: String,
+    /** "HH:mm" for a reminder slot still open; null for any time of day. */
+    val time: String? = null,
+    /** "2,620 of 10,000 steps", "To do", "Gym Plan · 3 parts"; empty when the time says it all. */
+    val detail: String = "",
+    val overdue: Boolean = false
+)
+
+/** What is left today, and how the day stands. */
+data class LeftTodayResult(
+    /** Everything still to do, in order: timed ones by time, then the rest. */
+    val left: List<DayLine>,
+    /** Things due today that are done. */
+    val done: Int
+) {
+    val due: Int get() = left.size + done
+}
+
+/**
+ * "What is left today", read from the same rows as Today and Home ([TodayPlan]): the rows that
+ * count towards "N left" and are not done. Never a model.
+ */
+object LeftToday {
+
+    fun work(ev: TargetEvaluator, today: LocalDate): LeftTodayResult {
+        val rows = TodayPlan.rows(ev, today).filter { it.counts }
+        val open = rows.withIndex().filter { !it.value.done }
+            .sortedWith(
+                compareBy<IndexedValue<DayRow>>(
+                    { if (it.value.slot != null) 0 else 1 },
+                    { it.value.slot?.let(TodayPlan::minutesOf) ?: 0 },
+                    { if (it.value.overdue) 0 else 1 },
+                    { it.index }
+                )
+            )
+            .map { line(it.value, today) }
+        return LeftTodayResult(open, rows.count { it.done })
+    }
+
+    /**
+     * The reply for the first answer: how many are left, the first few by name, and how many
+     * are done. [shown] is how many lines the card carries.
+     */
+    fun reply(r: LeftTodayResult, shown: Int): String {
+        if (r.due == 0) return "Nothing is due today."
+        if (r.left.isEmpty()) {
+            return if (r.done == 1) "Nothing is left for today. The one thing due today is done."
+            else "Nothing is left for today. All ${r.done} things due today are done."
+        }
+        val n = r.left.size
+        val head = if (n == 1) "1 thing is left for today: " else "$n things are left for today: "
+        val named = r.left.take(NAMED).map { it.title + (it.time?.let { t -> " at ${clock(t)}" } ?: "") }
+        val list = when {
+            n > NAMED -> named.joinToString(", ") + ", and ${n - NAMED} more"
+            named.size == 1 -> named.single()
+            else -> named.dropLast(1).joinToString(", ") + " and " + named.last()
+        }
+        val done = when (r.done) {
+            0 -> ""
+            1 -> " 1 is already done."
+            else -> " ${r.done} are already done."
+        }
+        val hidden = n - shown
+        val rest = if (hidden > 0) " ${notShown(hidden)}" else ""
+        return "$head$list.$done$rest"
+    }
+
+    /** The reply for "more" after a "what is left today" answer. */
+    fun moreReply(fresh: Int, hidden: Int): String {
+        if (fresh == 0) return "That is everything left for today."
+        val head = if (fresh == 1) "1 more thing left for today." else "$fresh more things left for today."
+        return if (hidden > 0) "$head ${notShown(hidden)}" else head
+    }
+
+    private fun notShown(hidden: Int): String =
+        if (hidden == 1) "1 more is not shown; ask for more to see it." else "$hidden more are not shown; ask for more to see them."
+
+    private fun line(r: DayRow, today: LocalDate): DayLine {
+        val t = r.target
+        val detail = when {
+            r.slot != null -> if (r.overdue) "Overdue" else ""
+            r.overdue -> "Overdue"
+            r.isGroup -> groupDetail(r)
+            t.trackingMode == TrackingMode.CHECKLIST ->
+                if (t.recurrence.type == RecurrenceType.ONCE && t.endDate == today) "Due today" else "To do"
+            else -> valueText(t, r.result)
+        }
+        val withPlan = if (r.context.isNullOrBlank()) detail else if (detail.isEmpty()) r.context else "${r.context} · $detail"
+        return DayLine(t.id, t.title, r.slot, withPlan, r.overdue)
+    }
+
+    /** "2,620 of 10,000 steps", "$12 of $40", "Latest 73.1 kg, aiming for 70 kg", "Nothing logged yet". */
+    private fun valueText(t: Target, ev: EvaluationResult): String {
+        val current = ev.currentValue
+        val goal = ev.targetValue
+        return when {
+            ev.status == PeriodStatus.NO_DATA && current == null ->
+                if (t.dataSource != DataSource.MANUAL) "No data yet" else "Nothing logged yet"
+            t.trackingMode == TrackingMode.REACH_DOWN_TO && current != null && goal != null ->
+                "Latest ${InsightEngine.amount(current, t.unit)}, aiming for ${InsightEngine.amount(goal, t.unit)}"
+            t.aggregation == Aggregation.AVERAGE && current != null && goal != null ->
+                "Averaging ${InsightEngine.number(current)} of ${InsightEngine.amount(goal, t.unit)}"
+            goal != null -> progress(current ?: 0.0, goal, t.unit)
+            current != null -> InsightEngine.amount(current, t.unit)
+            else -> "Nothing logged yet"
+        }
+    }
+
+    private fun progress(current: Double, goal: Double, unit: String): String =
+        if (Units.isCurrency(unit) && unit.trim().length == 1) "${InsightEngine.amount(current, unit)} of ${InsightEngine.amount(goal, unit)}"
+        else "${InsightEngine.number(current)} of ${InsightEngine.amount(goal, unit)}"
+
+    private fun groupDetail(r: DayRow): String {
+        val t = r.target
+        val sumsLogs = t.rollupMode != RollupMode.COMPLETED_CHILDREN && t.trackingMode != TrackingMode.CHECKLIST
+        if (sumsLogs && r.result.targetValue != null) return valueText(t, r.result)
+        val n = r.dueParts.size
+        if (n == 0) return "To do"
+        val done = r.dueParts.count { (_, ev) -> ev.status == PeriodStatus.COMPLETED }
+        val parts = if (n == 1) "1 part" else "$n parts"
+        return if (done == 0) parts else "$done of $parts done"
+    }
+
+    /** "20:00" → "8:00 pm". */
+    internal fun clock(hhmm: String): String {
+        val m = TodayPlan.minutesOf(hhmm) ?: return hhmm
+        val h = m / 60
+        val h12 = if (h % 12 == 0) 12 else h % 12
+        return "$h12:${(m % 60).toString().padStart(2, '0')} ${if (h < 12) "am" else "pm"}"
+    }
+
+    /** First names in the reply; the card carries the rest. */
+    private const val NAMED = 3
+
+    /** Lines on one card. */
+    const val CARD_LIMIT = 12
 }
 
 /** One logged entry as shown in a "show my logs" answer. */

@@ -47,6 +47,7 @@ import kotlinx.datetime.LocalDate
  */
 @Composable
 fun TemplatesScreen() {
+    val app = LocalAppState.current
     val nav = LocalNavigator.current
     var category by remember { mutableStateOf<String?>(null) }
     val shown = Templates.all.filter { category == null || it.category == category }
@@ -72,6 +73,19 @@ fun TemplatesScreen() {
             }
         }
         Column(Modifier.fillMaxWidth()) {
+            // Only for a guest on an empty device: the sample replaces everything here, so it can
+            // never overwrite the user's own tasks, nor land in a Google account they use elsewhere.
+            if (app.targets.isEmpty() && app.account?.isGuest != false && category == null) {
+                ListRow(
+                    title = "Try a sample week",
+                    subtitle = "A full week of example tasks and history, to look around before adding your own.",
+                    onClick = {
+                        app.seedDemo()
+                        nav.home()
+                    },
+                    trailing = { Icon(MellowIcons.ChevronRight, null, tint = MellowColors.Muted, modifier = Modifier.size(20.dp)) }
+                )
+            }
             shown.forEach { template ->
                 ListRow(
                     title = template.title,

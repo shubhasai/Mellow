@@ -23,10 +23,10 @@ import com.olyxit.mellow.ui.components.balancedHalves
 import com.olyxit.mellow.ui.components.panelSplits
 import com.olyxit.mellow.ui.components.MellowIcons
 import com.olyxit.mellow.ui.components.MiloBar
-import com.olyxit.mellow.ui.components.Scene
 import com.olyxit.mellow.ui.components.SceneSheetScaffold
 import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SmallPillButton
+import com.olyxit.mellow.ui.components.sceneForNow
 import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.nav.Route
 import com.olyxit.mellow.ui.theme.MellowColors
@@ -47,7 +47,8 @@ fun TodayScreen() {
 
     BoxWithConstraints(Modifier.fillMaxSize()) {
         SceneSheetScaffold(
-            scene = Scene.HOME,
+            // The same room as Home, so opening the day does not change it.
+            scene = sceneForNow(model.next?.target, now.hour, app.evaluator),
             sheetTop = (maxHeight * 0.26f).coerceIn(150.dp, 260.dp),
             onBack = { nav.pop() },
             showMilo = false,

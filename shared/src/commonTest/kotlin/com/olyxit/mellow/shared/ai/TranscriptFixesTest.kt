@@ -44,6 +44,8 @@ class TranscriptFixesTest {
 
     private fun aliasIn(prompt: String, title: String): String = prompt.lines().first { it.contains("| $title") }.substringBefore(" |")
 
+    private fun isRouter(request: InferenceRequest) = request.plainText && request.prompt.startsWith("Classify a message")
+
     // ------------------------------------------------------------------ A. logs with a subject
 
     @Test
@@ -110,6 +112,7 @@ class TranscriptFixesTest {
     fun aBareVerb_asks_withoutTheModel_andTheNextMessageCompletesIt() = runTest {
         val store = seeded()
         val bridge = Bridge { request ->
+            if (isRouter(request)) return@Bridge "LOG"
             val food = aliasIn(request.prompt, "Food & Dining")
             """{"mentions":["spent 40 on lunch"],"actions":[{"type":"ADD_LOG","ref":"$food","value":40,"notes":"lunch"}],"reply":"Noted your spending."}"""
         }
@@ -120,7 +123,8 @@ class TranscriptFixesTest {
         assertEquals("How much, and on what? For example Food & Dining, Transport or Fun & Misc.", asked.reply)
 
         val done = milo.send("40 on lunch")
-        assertTrue(bridge.requests.single().prompt.endsWith("User: I spent 40 on lunch\nJSON:"))
+        assertEquals(2, bridge.requests.size)
+        assertTrue(bridge.requests.last().prompt.endsWith("User: I spent 40 on lunch\nJSON:"))
         assertEquals("Logged $40 on Food & Dining; $216.5 left this month.", done.reply)
         assertEquals(1, done.applied.size)
 
@@ -138,6 +142,7 @@ class TranscriptFixesTest {
     fun logOnlyReplies_sayWhatWasDone() = runTest {
         val store = seeded()
         val bridge = Bridge { request ->
+            if (isRouter(request)) return@Bridge "LOG"
             val ref = when {
                 "vitamin" in request.prompt.substringAfterLast("User:").lowercase() -> aliasIn(request.prompt, "Vitamin D")
                 else -> aliasIn(request.prompt, "Food & Dining")
@@ -214,11 +219,12 @@ class TranscriptFixesTest {
         // "I spent 40 on lunch" is still a log, through the model and the executor.
         val store = seeded()
         val bridge = Bridge { request ->
+            if (isRouter(request)) return@Bridge "LOG"
             val food = aliasIn(request.prompt, "Food & Dining")
             """{"mentions":["spent 40 on lunch"],"actions":[{"type":"ADD_LOG","ref":"$food","value":40}],"reply":"Noted."}"""
         }
         val turn = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC).send("I spent 40 on lunch")
-        assertEquals(1, bridge.requests.size)
+        assertEquals(2, bridge.requests.size)
         assertEquals("Logged $40 on Food & Dining; $216.5 left this month.", turn.reply)
     }
 
@@ -227,8 +233,9 @@ class TranscriptFixesTest {
     @Test
     fun promptAliasesInAModelReply_becomeTitles() = runTest {
         val store = seeded()
+        // The full prompt lists every alias: the cloud model is the one that can echo one back.
         val bridge = Bridge { """{"mentions":[],"actions":[],"reply":"No changes made. Check your daily_steps target for progress."}""" }
-        val turn = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC).send("Anything new today?")
+        val turn = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC).also { it.modelChoice = ModelChoice.CLOUD }.send("Anything new today?")
         assertEquals("No changes made. Check your Daily Steps target for progress.", turn.reply)
         assertEquals(turn.reply, store.chatHistory("global").single().reply)
     }

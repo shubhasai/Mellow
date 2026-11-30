@@ -18,7 +18,7 @@
       "defaultValue": {
         "value": "MEDIUM"
       },
-      "description": "Thinking level for the cloud model: MINIMAL, LOW, MEDIUM or HIGH. Blank uses the model's default.",
+      "description": "Thinking level for the cloud model: MINIMAL, LOW, MEDIUM or HIGH. Blank or DEFAULT leaves it to the model.",
       "valueType": "STRING"
     },
     "ios_input_token_budget": {

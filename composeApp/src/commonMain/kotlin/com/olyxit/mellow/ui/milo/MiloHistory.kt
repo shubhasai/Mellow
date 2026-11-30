@@ -84,6 +84,16 @@ internal fun HistoryExchange(record: ChatRecord, taskTitle: String? = null, comp
                     }
                 }
             }
+            if (!compact && record.dayLines.isNotEmpty()) {
+                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    record.dayLines.forEach { line ->
+                        Text(
+                            "· ${line.title}" + (line.time?.let { " at ${clockLabel(it)}" } ?: "") + (line.detail.takeIf { it.isNotEmpty() }?.let { ", $it" } ?: ""),
+                            style = MellowTheme.type.bodySmall.copy(color = MellowColors.Label)
+                        )
+                    }
+                }
+            }
             val lines = record.changes + record.proposed
             if (lines.isNotEmpty()) {
                 val shown = if (compact) lines.take(2) else lines

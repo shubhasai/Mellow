@@ -32,6 +32,7 @@ import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.ai.RiskTier
 import com.olyxit.mellow.shared.ai.ChoiceOption
+import com.olyxit.mellow.shared.ai.DayLine
 import com.olyxit.mellow.shared.ai.LogLine
 import com.olyxit.mellow.shared.store.ChatOutcome
 import com.olyxit.mellow.shared.store.ChatRecord
@@ -222,6 +223,7 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
     )
 
     if (turn.logs.isNotEmpty()) LogsCard(turn.logs)
+    if (turn.dayLines.isNotEmpty()) LeftTodayCard(turn.dayLines)
 
     if (showFindings(turn)) {
         FindingsCard(
@@ -309,6 +311,7 @@ private fun ChoiceView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) 
 private fun StoredView(entry: MiloEntry, record: ChatRecord, actions: EntryActions) {
     MiloBubble(record.reply)
     if (record.logs.isNotEmpty()) LogsCard(record.logs)
+    if (record.dayLines.isNotEmpty()) LeftTodayCard(record.dayLines)
     if (record.findings.isNotEmpty()) {
         FindingsCard(
             record.findings,
@@ -391,6 +394,26 @@ internal fun LogLineRow(line: LogLine) {
             listOfNotNull(line.amount, line.time?.let(::clockLabel)).joinToString(" · "),
             style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
         )
+    }
+}
+
+/** What is still to do today, in the same quiet card as the logs: title, then its detail and time. */
+@Composable
+internal fun LeftTodayCard(lines: List<DayLine>) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("Left today", style = MellowTheme.type.label)
+        lines.forEach { line ->
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+                Text(line.title, style = MellowTheme.type.body, modifier = Modifier.weight(1f))
+                Text(
+                    listOfNotNull(line.detail.takeIf { it.isNotEmpty() }, line.time?.let(::clockLabel)).joinToString(" · "),
+                    style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
+                )
+            }
+        }
     }
 }
 

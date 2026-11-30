@@ -436,10 +436,14 @@ class AiLayerTest {
     private fun aliasIn(prompt: String, title: String): String =
         prompt.lines().first { it.contains("| $title") }.substringBefore(" |")
 
+    /** The first call of an on-device turn: the router, which answers one word in plain text. */
+    private fun isRouter(request: InferenceRequest) = request.plainText && request.prompt.startsWith("Classify a message")
+
     @Test
     fun milo_demoSentence_appliesFourLogsOnDevice() = runTest {
         val store = seededStore()
         val bridge = FakeBridge { request ->
+            if (isRouter(request)) return@FakeBridge InferenceResult("LOG", InferenceSource.ON_DEVICE)
             val food = aliasIn(request.prompt, "Food & Dining")
             val lat = aliasIn(request.prompt, "Lat Pulldown")
             val antibiotic = aliasIn(request.prompt, "Antibiotic")
@@ -458,7 +462,9 @@ class AiLayerTest {
 
         val turn = milo.send("Spent $15 on lunch, Lat Pulldown 10kg×12, 10kg×15, 15kg×15, and took my 8am antibiotic.")
 
-        assertEquals(InferenceMode.ONLY_ON_DEVICE, bridge.requests.single().mode)
+        // The router, then the log prompt: both on the device, only the second asks for JSON.
+        assertEquals(listOf(InferenceMode.ONLY_ON_DEVICE, InferenceMode.ONLY_ON_DEVICE), bridge.requests.map { it.mode })
+        assertEquals(listOf(true, false), bridge.requests.map { it.plainText })
         assertEquals("⚡ On-device · Apple Intelligence", turn.badge?.label)
         assertEquals(5, turn.applied.size)
         assertTrue(turn.pending.isEmpty() && turn.rejected.isEmpty())
@@ -476,6 +482,21 @@ class AiLayerTest {
         assertEquals(turn.undoBatchId, milo.undo()?.id)
         assertEquals(256.5, store.evaluator().evaluate("seed-budget-food", today).remaining)
         assertEquals(PeriodStatus.IN_PROGRESS, store.evaluator().evaluate("seed-gym-lat-pulldown", today).status)
+    }
+
+    @Test
+    fun milo_blankOrDefaultCloudThinking_leavesItToTheModel() = runTest {
+        val bridge = FakeBridge {
+            InferenceResult("""{"reply":"Here is a plan.","actions":[]}""", InferenceSource.IN_CLOUD)
+        }
+        val milo = Milo(seededStore(), bridge, Platform.WEB, now = { now }, timeZone = UTC)
+        milo.consent = CloudConsent.ALWAYS
+        for (setting in listOf("", "DEFAULT", " low ")) {
+            milo.config = milo.config.copy(cloudThinking = setting)
+            milo.send("Build me a reading plan", deep = true)
+        }
+        // Blank and DEFAULT send no level, so the model uses its own; a real level still goes through.
+        assertEquals(listOf<String?>(null, null, "LOW"), bridge.requests.map { it.thinking })
     }
 
     @Test
@@ -521,11 +542,14 @@ class AiLayerTest {
     @Test
     fun milo_reportsCloudFallback_andOnDeviceUnavailable() = runTest {
         val store = seededStore()
-        val cloud = FakeBridge { InferenceResult("""{"reply":"Nothing to log.","actions":[]}""", InferenceSource.IN_CLOUD) }
+        val cloud = FakeBridge { request ->
+            InferenceResult(if (isRouter(request)) "ASK" else "Food & Dining is within its limit.", InferenceSource.IN_CLOUD)
+        }
         val milo = Milo(store, cloud, Platform.ANDROID, now = { now }, timeZone = UTC)
         milo.consent = CloudConsent.ALWAYS
         val turn = milo.send("How much is left in Food?")
-        assertEquals(InferenceMode.PREFER_ON_DEVICE, cloud.requests.single().mode)
+        // Both calls of the on-device pipeline may fall back to the cloud; the badge says where it ran.
+        assertEquals(listOf(InferenceMode.PREFER_ON_DEVICE, InferenceMode.PREFER_ON_DEVICE), cloud.requests.map { it.mode })
         assertEquals("☁️ Cloud · fallback", turn.badge?.label)
         assertNull(turn.undoBatchId)
 
@@ -636,6 +660,7 @@ class AiLayerTest {
         val store = seededStore()
         // "Sliding Window" is a later phase of the DSA plan: not due today, two levels down is fine.
         val bridge = FakeBridge { request ->
+            if (isRouter(request)) return@FakeBridge InferenceResult("NEW", InferenceSource.ON_DEVICE)
             assertTrue("sliding_window | Sliding Window (in DSA Interview Plan)" in request.prompt)
             InferenceResult(
                 """{"mentions":["add a subtask"],"actions":[
@@ -657,7 +682,7 @@ class AiLayerTest {
     fun milo_keepsItsConversationsOnTheDevice_andNeverSyncsThem() = runTest {
         val storage = InMemorySnapshotStorage()
         val store = seededStore(storage)
-        val bridge = FakeBridge { InferenceResult("""{"mentions":[],"actions":[],"reply":"You are on track."}""", InferenceSource.ON_DEVICE) }
+        val bridge = FakeBridge { request -> InferenceResult(if (isRouter(request)) "ASK" else "You are on track.", InferenceSource.ON_DEVICE) }
         val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
 
         val turn = milo.send("How much is left in Food?")
@@ -670,7 +695,9 @@ class AiLayerTest {
         // It survives a restart, and a new Milo picks the earlier exchange up as context.
         val reopened = LocalStore(storage)
         assertEquals(1, reopened.chatHistory().size)
+        // A change takes the earlier exchange along as context (a question or chat needs none).
         val second = FakeBridge { request ->
+            if (isRouter(request)) return@FakeBridge InferenceResult("EDIT", InferenceSource.ON_DEVICE)
             assertTrue("The user said \"How much is left in Food?\"" in request.prompt)
             InferenceResult("""{"mentions":[],"actions":[],"reply":"Still on track."}""", InferenceSource.ON_DEVICE)
         }
@@ -790,10 +817,10 @@ class AiLayerTest {
         val bridge = FakeBridge { InferenceResult("""{"mentions":[],"actions":[],"reply":"Nothing to log."}""", InferenceSource.ON_DEVICE) }
         val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
         val turn = milo.send("Spent 15 on lunch")
-        assertFalse("FINDINGS" in bridge.requests.single().prompt)
+        assertTrue(bridge.requests.none { "FINDINGS" in it.prompt })
         assertTrue(turn.findings.isEmpty())
         milo.send("What is due today?")
-        assertFalse("FINDINGS" in bridge.requests.last().prompt)
+        assertTrue(bridge.requests.none { "FINDINGS" in it.prompt })
     }
 
     @Test
