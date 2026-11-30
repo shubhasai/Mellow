@@ -410,4 +410,21 @@ class OnDevicePipelineTest {
         }).send("add a lab visit today")
         assertEquals(1, asked.applied.size, asked.reply)
     }
+
+    @Test
+    fun aReminderForTomorrow_isOnceTomorrow_notADailyHabit() = runTest {
+        // On an iPhone "Remind me to drink water at 9 PM tomorrow" came back daily, starting today.
+        val daily = """{"mentions":["drink water"],"actions":[{"type":"CREATE_TARGET","draft":{"ref":"n1","title":"Drink water","trackingMode":"CHECKLIST","recurrenceType":"DAILY","reminderTimes":["21:00"]}}],"reply":"Added Drink water, every day at 9 pm."}"""
+        val store = seeded()
+        val turn = milo(store, Bridge("NEW") { daily }).send("Remind me to drink water at 9 PM tomorrow")
+        val made = (turn.applied + turn.pending).single().targetWrites.single()
+        assertEquals(com.olyxit.mellow.shared.model.RecurrenceType.ONCE, made.recurrence.type)
+        assertEquals(date("2026-12-01"), made.startDate)
+        assertEquals(listOf("21:00"), made.reminderTimes)
+        assertFalse("every day" in turn.reply, turn.reply)
+
+        // Asked to repeat, the same draft stays daily.
+        val again = milo(seeded(), Bridge("NEW") { daily }).send("Remind me to drink water every day at 9 PM")
+        assertEquals(com.olyxit.mellow.shared.model.RecurrenceType.DAILY, (again.applied + again.pending).single().targetWrites.single().recurrence.type)
+    }
 }

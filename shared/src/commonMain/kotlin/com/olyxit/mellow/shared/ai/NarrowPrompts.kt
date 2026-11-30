@@ -7,6 +7,7 @@ import com.olyxit.mellow.shared.model.PeriodStatus
 import com.olyxit.mellow.shared.model.RollupMode
 import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.shared.model.TargetStatus
+import com.olyxit.mellow.shared.model.RecurrenceType
 import com.olyxit.mellow.shared.model.TrackingMode
 import com.olyxit.mellow.shared.model.Units
 import com.olyxit.mellow.shared.engine.InsightEngine
@@ -566,6 +567,15 @@ internal object TurnVerifier {
 
     private val YESTERDAY = Regex("\\b(yesterday|yday|last night)\\b", RegexOption.IGNORE_CASE)
     private val TODAY = Regex("\\b(today|tonight|this morning|aaj)\\b", RegexOption.IGNORE_CASE)
+    private val TOMORROW = Regex("\\btomorrow\\b", RegexOption.IGNORE_CASE)
+    private val DAY_AFTER = Regex("\\bday after tomorrow\\b", RegexOption.IGNORE_CASE)
+
+    /** Words that ask for something to come round again, in English or romanised Hindi. */
+    private val REPEATS = Regex(
+        "\\b(every|each|daily|everyday|weekly|monthly|nightly|weekdays?|weekends?|per (day|week|month)|" +
+            "(a|times a) (day|week|month)|(mon|tues|wednes|thurs|fri|satur|sun)days|roz|har|rozana)\\b",
+        RegexOption.IGNORE_CASE
+    )
 
     // ------------------------------------------------------------------ actions
 
@@ -644,7 +654,7 @@ internal object TurnVerifier {
         }
         for (a in actions) {
             if (a.type !in allowed) { outcomes += Outcome.NOT_ALLOWED; continue }
-            if (a.type == AiActionType.CREATE_TARGET) { keep(a, verifyCreate(a, aliases, draftRefs, said, saidTimes)); continue }
+            if (a.type == AiActionType.CREATE_TARGET) { keep(a, verifyCreate(a, aliases, draftRefs, said, saidTimes, message)); continue }
             val ref = a.ref?.trim()?.takeIf { it.isNotEmpty() }?.let { listedAlias(it, aliases, ev) ?: it }
             val target = when {
                 ref == null -> scopeTargetId?.let(ev::target)
@@ -783,8 +793,23 @@ internal object TurnVerifier {
         return !(t.targetValue == 1.0 && t.trackingMode == TrackingMode.REACH_TARGET)
     }
 
-    private fun verifyCreate(a: AiActionDto, aliases: Map<String, String>, draftRefs: Set<String>, said: Set<Double>, saidTimes: Set<Int>): AiActionDto {
-        val d = a.draft ?: return a
+    private fun verifyCreate(
+        a: AiActionDto, aliases: Map<String, String>, draftRefs: Set<String>, said: Set<Double>, saidTimes: Set<Int>, message: String
+    ): AiActionDto {
+        val d0 = a.draft ?: return a
+        // "Remind me at 9 pm tomorrow" names one day. A small model tends to make that a daily
+        // habit starting today; unless the message asks for a repeat, it is once, on that day.
+        val oneDay = when {
+            REPEATS.containsMatchIn(message) -> null
+            DAY_AFTER.containsMatchIn(message) -> 2
+            TOMORROW.containsMatchIn(message) -> 1
+            TODAY.containsMatchIn(message) -> 0
+            else -> null
+        }
+        val d = if (oneDay == null) d0 else d0.copy(
+            recurrenceType = RecurrenceType.ONCE, interval = null, daysOfWeek = emptyList(), daysOfMonth = emptyList(),
+            startDayOffset = oneDay.takeIf { it != 0 }
+        )
         val parent = d.parentRef?.takeIf { it in aliases || it in draftRefs }
         val goal = d.targetValue?.takeIf { it in said }
         val overall = d.overallTargetValue?.takeIf { it in said }
