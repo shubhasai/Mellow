@@ -948,4 +948,69 @@ class AiLayerTest {
         assertEquals(other, Milo.failureReply("Unknown error"))
         assertEquals(other, Milo.failureReply(null))
     }
+
+    @Test
+    fun undo_leavesARowAloneWhenItWasChangedSince() {
+        val store = LocalStore()
+        store.upsertTargets(listOf(target("steps", "2026-11-01"), target("video", "2026-11-01")))
+        val executor = ActionExecutor(store)
+        val ctx = ExecContext(today, now, timeZone = UTC)
+        val plan = executor.plan(
+            listOf(
+                AiActionDto(AiActionType.UPDATE_TARGET, ref = "steps", draft = TargetDraft(title = "Steps by Milo")),
+                AiActionDto(AiActionType.UPDATE_TARGET, ref = "video", draft = TargetDraft(title = "Video by Milo")),
+                AiActionDto(AiActionType.ADD_LOG, ref = "video")
+            ),
+            ctx
+        )
+        executor.apply(plan.pending + plan.auto, now)
+        assertEquals(1, store.logs().size)
+
+        // The user then renames one of them by hand.
+        val later = today.atTime(11, 0).toInstant(UTC)
+        store.upsertTarget(store.target("steps")!!.copy(title = "Steps by hand", updatedAt = later))
+
+        val undone = assertNotNull(executor.undo(today.atTime(11, 5).toInstant(UTC)))
+        assertEquals("Steps by hand", store.target("steps")?.title)
+        assertEquals("video", store.target("video")?.title)
+        assertTrue(store.logs().isEmpty())
+        assertEquals(listOf("Steps by hand"), undone.leftAsIs)
+        assertEquals("Steps by hand changed since, left as it is.", undone.leftAsIsNote)
+        assertTrue(store.undoJournal().isEmpty())
+    }
+
+    @Test
+    fun undo_ofTwoChangesToTheSameRowStillGoesAllTheWayBack() {
+        val store = LocalStore()
+        store.upsertTarget(target("steps", "2026-11-01"))
+        val executor = ActionExecutor(store)
+        fun rename(title: String, at: kotlin.time.Instant) {
+            val plan = executor.plan(listOf(AiActionDto(AiActionType.UPDATE_TARGET, ref = "steps", draft = TargetDraft(title = title))), ExecContext(today, at, timeZone = UTC))
+            executor.apply(plan.pending, at)
+        }
+        rename("First", today.atTime(10, 0).toInstant(UTC))
+        rename("Second", today.atTime(10, 1).toInstant(UTC))
+
+        assertTrue(assertNotNull(executor.undo(today.atTime(10, 2).toInstant(UTC))).leftAsIs.isEmpty())
+        assertEquals("First", store.target("steps")?.title)
+        assertNull(assertNotNull(executor.undo(today.atTime(10, 3).toInstant(UTC))).leftAsIsNote)
+        assertEquals("steps", store.target("steps")?.title)
+    }
+
+    @Test
+    fun executor_aLogOnANewTaskWaitsWithIt_howeverTheTaskIsNamed() {
+        val store = LocalStore()
+        val executor = ActionExecutor(store)
+        val plan = executor.plan(
+            listOf(
+                AiActionDto(AiActionType.CREATE_TARGET, draft = TargetDraft(ref = "n1", title = "Home Reset")),
+                AiActionDto(AiActionType.CREATE_TARGET, draft = TargetDraft(ref = "n2", title = "Laundry")),
+                // The model names the new task by its title instead of its draft ref.
+                AiActionDto(AiActionType.ADD_LOG, ref = "Laundry")
+            ),
+            ExecContext(today, now, timeZone = UTC)
+        )
+        assertTrue(plan.auto.isEmpty())
+        assertEquals(listOf(RiskTier.PREVIEW, RiskTier.PREVIEW, RiskTier.PREVIEW), plan.pending.map { it.tier })
+    }
 }

@@ -46,6 +46,8 @@ fun SettingsRow(
     subtitle: String? = null,
     note: String? = null,
     enabled: Boolean = true,
+    /** The title's colour; [MellowColors.Error] for a row that destroys something. */
+    color: Color = MellowColors.Ink,
     onClick: (() -> Unit)? = null,
     trailing: (@Composable () -> Unit)? = null
 ) {
@@ -60,7 +62,7 @@ fun SettingsRow(
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(title, style = MellowTheme.type.rowTitle)
+            Text(title, style = MellowTheme.type.rowTitle.copy(color = color))
             if (subtitle != null) Text(subtitle, style = MellowTheme.type.body.copy(color = MellowColors.Muted))
             if (note != null) Text(note, style = MellowTheme.type.bodySmall.copy(color = MellowColors.SageDeep))
         }

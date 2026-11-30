@@ -21,6 +21,7 @@ import kotlinx.coroutines.await
 import kotlinx.coroutines.delay
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.boolean
+import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
@@ -84,6 +85,11 @@ class LocalStorageSnapshot(private val key: String = "mellow.snapshot.v1") : Sna
     override fun write(json: String) {
         runCatching { jsStorageSet(key, json) }
     }
+
+    /** The unreadable snapshot, kept under a second key so it can be recovered by hand. */
+    override fun backup(raw: String) {
+        runCatching { jsStorageSet("$key.unreadable", raw) }
+    }
 }
 
 actual fun currentPlatform(): Platform = Platform.WEB
@@ -107,6 +113,8 @@ actual suspend fun describeBridgeStatus(): String = try {
     "bridge unavailable: ${e.message}"
 }
 
+actual fun isDeveloperBuild(): Boolean = runCatching { jsIsLocalhost() }.getOrDefault(false)
+
 actual fun isOnline(): Boolean = runCatching { jsOnline() }.getOrDefault(true)
 
 actual suspend fun fetchRemoteAiConfig(): AiConfig? = try {
@@ -128,19 +136,107 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? = try {
     null
 }
 
-// Voice, health and local reminders are iOS-only for now (see the build timeline's cut-list).
-actual fun voiceAvailable(): Boolean = false
-actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) =
-    onDone(null, "Voice input is not available on the web yet.")
-actual fun stopVoice() {}
+// ---- Voice and reminders: webPlatform.mjs, loaded on first use ----
+// The module is imported by URL next to the page. webpackIgnore keeps the bundler from trying to
+// resolve it at build time; the promise is cached on window so every call shares one module.
+
+private fun jsVoiceAvailable(): Boolean =
+    js("typeof (window.SpeechRecognition || window.webkitSpeechRecognition) === 'function'")
+// Phone browsers (Chrome on Android) only show notifications from a service worker, which this
+// app does not have, so they count as having none.
+private fun jsNotificationsAvailable(): Boolean =
+    js("'Notification' in window && !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)")
+private fun jsNotificationPermission(): String = js("('Notification' in window) ? Notification.permission : 'unsupported'")
+// Older Safari only has the callback form; newer browsers call the callback and resolve the
+// promise, so the answer is passed on once.
+private fun jsRequestNotifications(onResult: (Boolean) -> Unit): Unit = js(
+    """(function () {
+        var answered = false;
+        var done = function (p) { if (!answered) { answered = true; onResult(p === 'granted'); } };
+        try {
+            var r = Notification.requestPermission(done);
+            if (r && typeof r.then === 'function') r.then(done, function () { done('denied'); });
+        } catch (e) { done('denied'); }
+    })()"""
+)
+private fun jsStartVoice(onPartial: (String) -> Unit, onDone: (String?, String?) -> Unit): Unit = js(
+    """(window.mellowWebPlatform = window.mellowWebPlatform || import(/* webpackIgnore: true */ new URL('webPlatform.mjs', document.baseURI).href))
+        .then(function (m) { m.startVoice(onPartial, onDone); })
+        .catch(function (e) { console.warn('[mellow] webPlatform.mjs', e); onDone(null, 'Voice input could not start in this browser.'); })"""
+)
+private fun jsStopVoice(): Unit = js(
+    "void (window.mellowWebPlatform && window.mellowWebPlatform.then(function (m) { m.stopVoice(); }).catch(function () {}))"
+)
+private fun jsScheduleReminders(json: String): Promise<JsString> = js(
+    """(window.mellowWebPlatform = window.mellowWebPlatform || import(/* webpackIgnore: true */ new URL('webPlatform.mjs', document.baseURI).href))
+        .then(function (m) { return m.scheduleReminders(json); })"""
+)
+
+// Web Speech API: Chrome, Edge and Safari have it; Firefox does not.
+actual fun voiceAvailable(): Boolean = runCatching { jsVoiceAvailable() }.getOrDefault(false)
+
+actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) {
+    if (!voiceAvailable()) return onDone(null, "Voice input is not available in this browser.")
+    try {
+        jsStartVoice(onPartial, onDone)
+    } catch (e: Throwable) {
+        onDone(null, "Voice input could not start in this browser.")
+    }
+}
+
+actual fun stopVoice() {
+    runCatching { jsStopVoice() }
+}
+
+// Browsers have no health API, so health sync stays phone-only.
 actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on the web yet.")
 
 actual fun healthAvailable(): Boolean = false
 
 actual fun healthProvider(): HealthProvider? = null
-actual fun remindersAvailable(): Boolean = false
 
-actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on the web yet."
+// Notification API timers in this tab; there is no service worker, so they only fire while Mellow is open.
+actual fun remindersAvailable(): Boolean = runCatching { jsNotificationsAvailable() }.getOrDefault(false)
+
+private fun jsNotificationsGranted(): Boolean = js("typeof Notification !== 'undefined' && Notification.permission === 'granted'")
+
+actual suspend fun askForNotifications(): Boolean = remindersAvailable() && runCatching { jsNotificationsGranted() }.getOrDefault(false)
+
+actual fun notificationsNeedATap(): Boolean =
+    remindersAvailable() && runCatching { jsNotificationPermission() == "default" }.getOrDefault(false)
+
+actual fun askForNotificationsFromTap(onResult: (Boolean) -> Unit) {
+    if (!remindersAvailable()) return onResult(false)
+    try {
+        jsRequestNotifications(onResult)
+    } catch (e: Throwable) {
+        onResult(false)
+    }
+}
+
+actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
+    if (!remindersAvailable()) return "Notifications are not supported in this browser."
+    val json = buildJsonArray {
+        for (reminder in reminders) {
+            val parts = reminder.time.split(":").map { it.trim().toIntOrNull() ?: 0 }
+            add(buildJsonObject {
+                put("id", reminder.id)
+                put("title", reminder.title)
+                put("body", "Due at ${reminder.time}. Tap to log it in Mellow.")
+                put("year", reminder.date.year)
+                put("month", reminder.date.monthNumber)
+                put("day", reminder.date.day)
+                put("hour", parts.getOrElse(0) { 0 })
+                put("minute", parts.getOrElse(1) { 0 })
+            })
+        }
+    }.toString()
+    return try {
+        jsScheduleReminders(json).await<JsString>().toString()
+    } catch (e: Throwable) {
+        "Could not schedule reminders: ${e.message ?: "webPlatform.mjs did not load"}."
+    }
+}
 
 // The live server allows localhost:8080, so local runs share data with the phones. Open the page
 // with ?localSync=1 to use a sync server running on this machine (port 8081) instead.

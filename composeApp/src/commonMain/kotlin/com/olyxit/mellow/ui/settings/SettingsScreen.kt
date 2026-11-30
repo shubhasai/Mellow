@@ -1,5 +1,11 @@
 package com.olyxit.mellow.ui.settings
 
+import kotlinx.coroutines.delay
+
+import androidx.compose.runtime.LaunchedEffect
+
+import androidx.compose.ui.platform.LocalUriHandler
+
 import com.olyxit.mellow.ui.clockLabel
 import com.olyxit.mellow.ui.home.hhmm
 import kotlinx.datetime.toLocalDateTime
@@ -29,6 +35,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.DebugHarness
 import com.olyxit.mellow.currentPlatformName
+import com.olyxit.mellow.isDeveloperBuild
+import com.olyxit.mellow.askForNotifications
+import com.olyxit.mellow.healthAvailable
+import com.olyxit.mellow.readHealth
+import com.olyxit.mellow.remindersAvailable
+import com.olyxit.mellow.notificationsNeedATap
 import com.olyxit.mellow.scheduleReminders
 import com.olyxit.mellow.shared.MellowInfo
 import com.olyxit.mellow.ui.health.ago
@@ -52,7 +64,7 @@ import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
 import kotlinx.coroutines.launch
 
-private enum class Op { ACCOUNT, SYNC, HEALTH, REMINDERS }
+private enum class Op { ACCOUNT, SYNC, HEALTH, REMINDERS, DELETE }
 
 private fun plural(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
 
@@ -86,6 +98,50 @@ fun CloudConsent.description(): String = when (this) {
  * first time). Returns the platform's one-line summary. Settings and onboarding both use it.
  */
 suspend fun scheduleRemindersOnDevice(app: AppState): String {
+    // The person asked for reminders here: from now on the app keeps them up to date itself.
+    app.store.setSetting(KEY_REMINDERS_ON, "1")
+    return planReminders(app)
+}
+
+/** Set on this device once the person has asked for reminders (Settings or onboarding). */
+private const val KEY_REMINDERS_ON = "remindersOn"
+
+/**
+ * Brings this device's reminders up to date with the tasks as they are now, if the person has
+ * turned reminders on here. Never asks for permission by itself. The app calls it when it comes
+ * to the front and when it is left, so a new or changed task is covered without a trip to Settings.
+ */
+suspend fun refreshRemindersOnDevice(app: AppState) {
+    if (!remindersAvailable() || app.store.setting(KEY_REMINDERS_ON) != "1") return
+    runCatching { planReminders(app) }
+}
+
+/**
+ * Right after sign-in (onboarding, or Google sign-in from Settings): asks for the access this
+ * device does not have yet, one system screen after the other, health first. Health Connect or
+ * Apple Health shows its screen only for permissions not granted, and only once per install;
+ * the notification prompt only appears when notifications are off. With [reminders] false (the
+ * person switched reminders off during setup) only health is asked for.
+ */
+suspend fun askForMissingAccess(app: AppState, reminders: Boolean = true) {
+    // Let the screen settle (the sheet sliding to Home) before a system screen covers it.
+    delay(700)
+    if (healthAvailable()) runCatching { readHealth(1) }
+    // A browser only asks from a tap: there Milo offers it on Home instead (see miloThought).
+    if (reminders && remindersAvailable() && !notificationsNeedATap()) {
+        // Asked for even with no tasks yet (planning nothing would never show the prompt).
+        runCatching { askForNotifications() }
+        runCatching { scheduleRemindersOnDevice(app) }
+    }
+}
+
+/** Removes every reminder this device has waiting (the account is leaving). */
+suspend fun clearRemindersOnDevice(app: AppState) {
+    if (!remindersAvailable() || app.store.setting(KEY_REMINDERS_ON) != "1") return
+    scheduleReminders(emptyList())
+}
+
+private suspend fun planReminders(app: AppState): String {
     val now = app.nowLocal()
     val nowTime = now.hour.toString().padStart(2, '0') + ":" + now.minute.toString().padStart(2, '0')
     val planned = ReminderPlanner.plan(app.evaluator, now.date, nowTime, days = 7)
@@ -105,6 +161,16 @@ fun SettingsScreen() {
     var healthNote by remember { mutableStateOf<String?>(null) }
     var remindersNote by remember { mutableStateOf<String?>(null) }
     var resetArmed by remember { mutableStateOf(false) }
+    var deleteArmed by remember { mutableStateOf(false) }
+    var deleteNote by remember { mutableStateOf<String?>(null) }
+    val uri = LocalUriHandler.current
+    // "Tap again to delete" stays armed for a few seconds only.
+    LaunchedEffect(deleteArmed) {
+        if (deleteArmed) {
+            delay(8_000)
+            deleteArmed = false
+        }
+    }
     var resetNote by remember { mutableStateOf<String?>(null) }
 
     /** Runs [block] once at a time; a failure becomes a calm line instead of a crash. */
@@ -171,6 +237,7 @@ fun SettingsScreen() {
                                     }
                                     is AccountChange.SignedIn -> {
                                         discardConfirmed = false
+                                        app.scope.launch { askForMissingAccess(app) }
                                         accountNote = if (change.sameUser) {
                                             "Signed in as ${describeAccount(change.account)}. Your data now belongs to this account."
                                         } else {
@@ -185,6 +252,33 @@ fun SettingsScreen() {
                             }
                         },
                         trailing = if (busy == Op.ACCOUNT) ({ RowStatus("Working…") }) else null
+                    )
+                    if (account != null) SettingsRow(
+                        title = when {
+                            deleteArmed -> "Tap again to delete for good"
+                            signedInWithGoogle -> "Delete account"
+                            else -> "Delete my data"
+                        },
+                        subtitle = if (deleteArmed) {
+                            "Removes every task, log, note and photo from Mellow's server and this device. This cannot be undone."
+                        } else {
+                            "Removes your tasks, logs, notes and photos everywhere"
+                        },
+                        note = deleteNote,
+                        color = MellowColors.Error,
+                        enabled = busy == null || busy == Op.DELETE,
+                        onClick = {
+                            if (!deleteArmed) {
+                                deleteArmed = true
+                                deleteNote = null
+                            } else {
+                                deleteArmed = false
+                                run(Op.DELETE, { deleteNote = it }) {
+                                    deleteNote = deleteAccount(app)
+                                }
+                            }
+                        },
+                        trailing = if (busy == Op.DELETE) ({ RowStatus("Deleting…") }) else null
                     )
                 }
 
@@ -266,10 +360,10 @@ fun SettingsScreen() {
             },
             end = {
                 // ------------------------------------------------------------ Reminders
-                Group("Reminders") {
+                if (remindersAvailable()) Group("Reminders") {
                     SettingsRow(
-                        title = "Schedule reminders on this device",
-                        subtitle = "Plans the next 7 days of reminders",
+                        title = "Reminders on this device",
+                        subtitle = "Turns them on and plans the next 7 days. Mellow keeps them up to date after that.",
                         note = remindersNote,
                         enabled = busy == null || busy == Op.REMINDERS,
                         onClick = {
@@ -278,6 +372,15 @@ fun SettingsScreen() {
                             }
                         },
                         trailing = if (busy == Op.REMINDERS) ({ RowStatus("Scheduling…") }) else null
+                    )
+                }
+
+                // ------------------------------------------------------------ Templates
+                Group("Templates") {
+                    SettingsRow(
+                        title = "Template library",
+                        subtitle = "Ready-made targets to start from",
+                        onClick = { nav.push(Route.Templates) }
                     )
                 }
 
@@ -298,8 +401,11 @@ fun SettingsScreen() {
                 // ------------------------------------------------------------ About
                 Group("About") {
                     SettingsRow(title = MellowInfo.APP_NAME, subtitle = "Version ${MellowInfo.VERSION} · ${currentPlatformName()}")
-                    SettingsRow(title = "Developer tools", subtitle = "The test bench for Milo, sync and health", onClick = { nav.push(Route.Debug) })
-                    SettingsRow(
+                    SettingsRow(title = "Privacy policy", onClick = { runCatching { uri.openUri(MellowInfo.PRIVACY_URL) } })
+                    SettingsRow(title = "Terms of use", onClick = { runCatching { uri.openUri(MellowInfo.TERMS_URL) } })
+                    // Development builds only: both of these can replace or drop real data.
+                    if (isDeveloperBuild()) SettingsRow(title = "Developer tools", subtitle = "The test bench for Milo, sync and health", onClick = { nav.push(Route.Debug) })
+                    if (isDeveloperBuild()) SettingsRow(
                         title = if (resetArmed) "Tap again to reset" else "Reset demo data",
                         subtitle = if (resetArmed) "Replaces everything on this device with the demo plans" else "Start over with the sample plans",
                         note = resetNote,

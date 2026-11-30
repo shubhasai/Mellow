@@ -197,7 +197,9 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             snapshotFlow { revision }.drop(1).collectLatest { at ->
                 if (at == revisionAfterSync) return@collectLatest // our own sync bumped it
                 delay(AUTO_SYNC_QUIET_MS)
-                if (store.pendingCount > 0) autoSyncNow(force = true)
+                // Started on its own, so a write that arrives while it runs cannot cancel it
+                // half-way (the upload would land and its reply be lost).
+                if (store.pendingCount > 0) scope.launch { autoSyncNow(force = true) }
             }
         }
     }
@@ -222,6 +224,18 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             revision
             return store.heldBackHealthCount
         }
+
+    /**
+     * Whether Milo has offered, on this device, to turn on reminders where the system only asks
+     * from a tap (a browser). Kept on the device: each browser has its own permission.
+     */
+    var remindersOffered by mutableStateOf(store.setting(KEY_REMINDERS_OFFERED) == ON)
+        private set
+
+    fun markRemindersOffered() {
+        store.setSetting(KEY_REMINDERS_OFFERED, ON)
+        remindersOffered = true
+    }
 
     val timeZone: TimeZone get() = TimeZone.currentSystemDefault()
     fun now(): Instant = Clock.System.now()
@@ -594,6 +608,7 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
 
     companion object {
         private const val KEY_HEALTH_UPLOAD_ASKED = "healthUploadAsked"
+        private const val KEY_REMINDERS_OFFERED = "remindersOffered"
         private const val KEY_AUTO_SYNC = "autoSync"
         private const val KEY_LAST_SYNC = "lastSyncedAt"
         private const val KEY_HEALTH_UPLOAD = "healthUpload"

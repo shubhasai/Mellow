@@ -15,6 +15,12 @@ import com.olyxit.mellow.shared.sync.SyncTransport
 /** Which on-device engine and token budget apply. */
 expect fun currentPlatform(): Platform
 
+/**
+ * True in a build made for development (a debuggable Android app, a debug iOS binary, the web app
+ * on localhost). Developer tools and the demo reset show only there, never in a released app.
+ */
+expect fun isDeveloperBuild(): Boolean
+
 /** The native Firebase AI Logic bridge for this platform. */
 expect fun createInferenceBridge(): InferenceBridge
 
@@ -53,6 +59,26 @@ expect fun healthProvider(): HealthProvider?
 
 /** Whether [scheduleReminders] can schedule anything on this platform. */
 expect fun remindersAvailable(): Boolean
+
+/**
+ * Shows the system's notification prompt if this app may not post notifications yet and the
+ * system still allows asking. Returns whether notifications are allowed afterwards. The web never
+ * prompts here: browsers expect that to follow a tap, so it only reports what is already allowed.
+ */
+expect suspend fun askForNotifications(): Boolean
+
+/**
+ * True where notifications could be turned on but the system only shows its prompt in answer to
+ * a tap (browsers), and nobody has answered it yet. Always false on the phones, which ask by
+ * themselves after sign-in ([askForNotifications]).
+ */
+expect fun notificationsNeedATap(): Boolean
+
+/**
+ * Shows the notification prompt. Call it straight from a tap handler, not from a coroutine, so
+ * the browser counts it as the user's own action. [onResult] says whether they are now allowed.
+ */
+expect fun askForNotificationsFromTap(onResult: (Boolean) -> Unit)
 
 /** Replaces this device's pending local notifications with [reminders]; returns a one-line summary. */
 expect suspend fun scheduleReminders(reminders: List<PlannedReminder>): String

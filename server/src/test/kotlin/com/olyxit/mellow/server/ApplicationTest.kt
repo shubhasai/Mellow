@@ -43,7 +43,10 @@ class ApplicationTest {
     /** "token-alice" authenticates as "alice"; anything else is rejected. */
     private val verifier = TokenVerifier { token -> token.removePrefix("token-").takeIf { token.startsWith("token-") } }
 
-    private fun server(store: SyncStore = SqliteSyncStore(":memory:"), block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
+    /** A store whose clock stands at noon on the test day, so no test row counts as "from the future". */
+    private fun memoryStore(nowMs: () -> Long = { t0.toEpochMilliseconds() + 3 * 60 * 60 * 1000 }) = SqliteSyncStore(":memory:", nowMs)
+
+    private fun server(store: SyncStore = memoryStore(), block: suspend ApplicationTestBuilder.() -> Unit) = testApplication {
         application { module(ServerDeps(store, verifier)) }
         block()
     }
@@ -167,7 +170,7 @@ class ApplicationTest {
 
     @Test
     fun dueRemindersArePushedOncePerUserAndSkippedWhenAlreadyLogged() {
-        val store = SqliteSyncStore(":memory:")
+        val store = memoryStore()
         val seed = DemoSeedData.build(today, t0, TimeZone.UTC)
         store.sync("alice", SyncRequest("phone", targets = seed.targets, logs = seed.logs))
         store.registerDevice("alice", DeviceRegistration("phone", "ios", "UTC", fcmToken = "fcm-phone"), 0)
@@ -199,7 +202,115 @@ class ApplicationTest {
         assertTrue(pushed.none { it.second.title == "Antibiotic" })
     }
 
+    @Test
+    fun aReminderThatCouldNotBeSentIsTriedAgainOnTheNextPass() {
+        val store = memoryStore()
+        val seed = DemoSeedData.build(today, t0, TimeZone.UTC)
+        store.sync("alice", SyncRequest("phone", targets = seed.targets, logs = seed.logs))
+        store.registerDevice("alice", DeviceRegistration("phone", "ios", "UTC", fcmToken = "fcm-phone"), 0)
+
+        var now = Instant.parse("2026-11-30T14:00:00Z")
+        var fcmDown = true
+        val pushed = ArrayList<PlannedReminder>()
+        val pusher = ReminderPusher(store, { _, reminder -> if (fcmDown) error("FCM is down") else pushed += reminder }, clock = { now })
+
+        assertEquals(0, pusher.tick())
+        // Two minutes later it works again: the 14:00 dose is still inside the look-back window.
+        fcmDown = false
+        now = Instant.parse("2026-11-30T14:02:10Z")
+        assertEquals(1, pusher.tick())
+        assertEquals(listOf("14:00"), pushed.map { it.time })
+        assertEquals(0, pusher.tick())
+        // Long after, it is not sent again, and nothing older than the window is dug up.
+        now = Instant.parse("2026-11-30T14:30:00Z")
+        assertEquals(0, pusher.tick())
+    }
+
+    @Test
+    fun oversizedBodiesAreRefusedAndDeviceFieldsAreCapped() = server {
+        val huge = "x".repeat((MAX_SYNC_BODY_BYTES + 1).toInt())
+        val tooLarge = client.post("/sync") { bearerAuth("token-alice"); contentType(ContentType.Application.Json); setBody(huge) }
+        assertEquals(HttpStatusCode.PayloadTooLarge, tooLarge.status)
+
+        suspend fun register(device: DeviceRegistration, user: String = "alice") = client.post("/devices") {
+            bearerAuth("token-$user"); contentType(ContentType.Application.Json)
+            setBody(json.encodeToString(DeviceRegistration.serializer(), device))
+        }.status
+        assertEquals(HttpStatusCode.NoContent, register(DeviceRegistration("phone", "ios", "Europe/Berlin", "fcm-1")))
+        assertEquals(HttpStatusCode.BadRequest, register(DeviceRegistration("phone", "ios", "z".repeat(65), "fcm-1")))
+        assertEquals(HttpStatusCode.BadRequest, register(DeviceRegistration("phone", "p".repeat(33), "UTC", "fcm-1")))
+        assertEquals(HttpStatusCode.BadRequest, register(DeviceRegistration("phone", "ios", "UTC", "f".repeat(4097))))
+        assertEquals(HttpStatusCode.PayloadTooLarge, register(DeviceRegistration("phone", "ios", "UTC", "f".repeat(MAX_DEVICE_BODY_BYTES.toInt()))))
+        // Someone else naming the same device id is turned away.
+        assertEquals(HttpStatusCode.Conflict, register(DeviceRegistration("phone", "android", "UTC", "fcm-mallory"), user = "mallory"))
+    }
+
+    @Test
+    fun aDeviceRowCannotBeTakenOverByAnotherUser() {
+        val store = memoryStore()
+        assertTrue(store.registerDevice("alice", DeviceRegistration("phone", "ios", "UTC", fcmToken = "fcm-1"), 0))
+        // Another user naming the same device id changes nothing, with or without a token of their own.
+        assertTrue(!store.registerDevice("mallory", DeviceRegistration("phone", "android", "Asia/Tokyo", fcmToken = "fcm-mallory"), 1))
+        assertTrue(!store.registerDevice("mallory", DeviceRegistration("phone", "android", "Asia/Tokyo", fcmToken = null), 1))
+        assertEquals(listOf(StoredDevice("phone", "alice", "ios", "UTC", "fcm-1")), store.devices())
+        // The owner can still update the row.
+        assertTrue(store.registerDevice("alice", DeviceRegistration("phone", "ios", "Europe/Berlin", fcmToken = "fcm-2"), 2))
+        assertEquals(listOf(StoredDevice("phone", "alice", "ios", "Europe/Berlin", "fcm-2")), store.devices())
+        // The same install signing in to another account shows the token already stored, and moves.
+        assertTrue(store.registerDevice("alice-google", DeviceRegistration("phone", "ios", "Europe/Berlin", fcmToken = "fcm-2"), 3))
+        assertEquals(listOf("alice-google"), store.devices().map { it.userId })
+    }
+
+    @Test
+    fun aRowStampedInTheFutureIsPulledBackSoLaterEditsStillWin() {
+        var serverNow = t0
+        val store = SqliteSyncStore(":memory:") { serverNow.toEpochMilliseconds() }
+        // The phone's clock is a day ahead.
+        val phone = store.sync("alice", SyncRequest("phone", targets = listOf(target("t1", "From the future", t0 + (24 * 60).minutes))))
+        // It is sent the row as stored, so it holds the same stamp as everyone else.
+        assertEquals(listOf(t0 + 5.minutes), phone.targets.map { it.updatedAt })
+
+        // Ten minutes later the laptop renames it, with a correct clock, and wins.
+        serverNow = t0 + 10.minutes
+        val laptop = store.sync("alice", SyncRequest("laptop", cursor = phone.cursor, targets = listOf(target("t1", "Renamed later", t0 + 10.minutes))))
+        assertTrue(laptop.targets.isEmpty())
+        val seen = store.sync("alice", SyncRequest("tablet", cursor = 0)).targets.single()
+        assertEquals("Renamed later", seen.title)
+        assertEquals(t0 + 10.minutes, seen.updatedAt)
+
+        // Settings and logs are held to the same rule.
+        val later = store.sync(
+            "alice",
+            SyncRequest(
+                "phone", cursor = laptop.cursor,
+                logs = listOf(TargetLog(id = "l1", targetId = "t1", value = 1.0, loggedAt = t0, localDate = today, updatedAt = t0 + (24 * 60).minutes)),
+                settings = listOf(AccountSetting("accountCharacter", "GIRL", t0 + (24 * 60).minutes))
+            )
+        )
+        assertEquals(listOf(t0 + 15.minutes), later.logs.map { it.updatedAt })
+        assertEquals(listOf(t0 + 15.minutes), later.settings.map { it.updatedAt })
+    }
+
     // ---------------------------------------------------------------- token verification
+
+    @Test
+    fun aFailedKeyFetchIsRememberedBrieflyInsteadOfRepeatedPerRequest() {
+        var clock = nowSeconds
+        var fetches = 0
+        var googleDown = true
+        val verifier = FirebaseIdTokenVerifier("mellow-test", nowSeconds = { clock }, fetchKeys = {
+            fetches++
+            if (googleDown) error("timed out") else mapOf("key-1" to keyPair.public)
+        })
+        repeat(5) { assertNull(verifier.verify(token())) }
+        assertEquals(1, fetches)
+
+        // Once the pause is over it tries again, and sign-ins work.
+        googleDown = false
+        clock += 31
+        assertEquals("user-123", verifier.verify(token()))
+        assertEquals(2, fetches)
+    }
 
     private val keyPair = KeyPairGenerator.getInstance("RSA").apply { initialize(2048) }.generateKeyPair()
     private val nowSeconds = 1_800_000_000L

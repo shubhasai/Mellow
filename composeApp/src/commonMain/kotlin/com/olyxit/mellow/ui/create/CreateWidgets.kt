@@ -77,9 +77,9 @@ fun RadioRow(title: String, hint: String?, selected: Boolean, onClick: () -> Uni
 @Composable
 fun Stepper(value: String, onMinus: () -> Unit, onPlus: () -> Unit, minusEnabled: Boolean = true, plusEnabled: Boolean = true) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        CircleAction(icon = MellowIcons.Minus, size = 36.dp, contentDescription = "Less", onClick = if (minusEnabled) onMinus else null)
+        CircleAction(icon = MellowIcons.Minus, size = 44.dp, contentDescription = "Less", onClick = if (minusEnabled) onMinus else null)
         Text(value, style = MellowTheme.type.button, textAlign = TextAlign.Center, modifier = Modifier.widthIn(min = 28.dp))
-        CircleAction(icon = MellowIcons.Plus, size = 36.dp, contentDescription = "More", onClick = if (plusEnabled) onPlus else null)
+        CircleAction(icon = MellowIcons.Plus, size = 44.dp, contentDescription = "More", onClick = if (plusEnabled) onPlus else null)
     }
 }
 

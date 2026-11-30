@@ -9,9 +9,20 @@
     <uses-permission android:name="android.permission.health.READ_SLEEP" />
     <uses-permission android:name="android.permission.health.READ_WEIGHT" />
 
+    <!-- Voice input. Asked for the first time the microphone is tapped. -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Local reminders. Asked for (Android 13+) the first time a reminder is scheduled. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Android forgets alarms on restart; reminders are armed again after boot. -->
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+
     <queries>
         <!-- The Health Connect app on Android 13 and below. -->
         <package android:name="com.google.android.apps.healthdata" />
+        <!-- The speech recognizer, which must be visible for voice input on Android 11 and above. -->
+        <intent>
+            <action android:name="android.speech.RecognitionService" />
+        </intent>
     </queries>
 
     <application
@@ -52,5 +63,22 @@
                 <category android:name="android.intent.category.HEALTH_PERMISSIONS" />
             </intent-filter>
         </activity-alias>
+
+        <!-- Posts a reminder when its alarm goes off. Only Mellow's own alarms reach it. -->
+        <receiver
+            android:name=".ReminderReceiver"
+            android:exported="false" />
+
+        <!-- Arms the saved reminders again after a restart, an app update or a clock change. -->
+        <receiver
+            android:name=".ReminderBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.TIME_SET" />
+            </intent-filter>
+        </receiver>
     </application>
 </manifest>

@@ -189,6 +189,8 @@ fun NoteEditorScreen(targetId: String) {
     SceneSheetScaffold(
         sceneFor(target, evaluator),
         miloTargetId = targetId,
+        // Pulling the sheet down would throw away what has been typed.
+        dismissible = false,
         bottomBar = {
             PrimaryButton("Save", onClick = {
                 val all = attachments.toList() + listOfNotNull(pending())

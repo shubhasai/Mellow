@@ -7,6 +7,30 @@
     <link rel="stylesheet" href="styles.css">
 </head>
 <body>
+    <!-- Shown while the app downloads and starts; removed when Compose puts its first element on the page. -->
+    <div id="splash" style="position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#FAF8F5;color:#5D7A68;font:600 28px Georgia,'Times New Roman',serif;z-index:1;transition:opacity .25s">
+        <div>Mellow</div>
+        <div style="font:400 14px system-ui,-apple-system,sans-serif;color:#78716C">Getting things ready…</div>
+    </div>
+    <script>
+        (function () {
+            var splash = document.getElementById('splash');
+            var seen = new MutationObserver(function (changes) {
+                for (var i = 0; i < changes.length; i++) {
+                    for (var j = 0; j < changes[i].addedNodes.length; j++) {
+                        var node = changes[i].addedNodes[j];
+                        if (node.nodeType === 1 && node.tagName !== 'SCRIPT' && node !== splash && !/^fire_/.test(node.id)) {
+                            seen.disconnect();
+                            splash.style.opacity = '0';
+                            setTimeout(function () { splash.remove(); }, 300);
+                            return;
+                        }
+                    }
+                }
+            });
+            seen.observe(document.body, { childList: true });
+        })();
+    </script>
     <script type="module" src="firebaseBridge.mjs"></script>
     <script type="application/javascript" src="composeApp.js"></script>
 </body>

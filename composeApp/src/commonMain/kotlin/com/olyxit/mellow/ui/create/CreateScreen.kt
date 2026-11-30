@@ -158,6 +158,8 @@ fun CreateTargetScreen(parentId: String?, initialTitle: String? = null) {
     SceneSheetScaffold(
         scene = scene,
         onBack = { back() },
+        // Pulling the sheet down would throw away the target being made.
+        dismissible = false,
         // Only the first step leaves the flow; later steps and the part form step back.
         closesOnBack = nav.depth <= 2 && index == 0 && path.isEmpty(),
         showMilo = false,

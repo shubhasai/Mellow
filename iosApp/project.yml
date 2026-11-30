@@ -38,7 +38,6 @@ targets:
         NSSpeechRecognitionUsageDescription: Mellow uses on-device speech recognition so you can log habits and tasks with your voice privately.
         NSMicrophoneUsageDescription: Mellow needs microphone access for private on-device voice logging with Milo.
         NSHealthShareUsageDescription: Mellow reads your steps, calories, sleep, and weight from Apple Health to track your wellness targets automatically.
-        NSHealthUpdateUsageDescription: Mellow may write logged wellness entries to Apple Health when you enable two-way sync.
     entitlements:
       path: iosApp/Mellow.entitlements
       properties:

@@ -1,6 +1,8 @@
 package com.olyxit.mellow.ui.milo
 
 import com.olyxit.mellow.shared.store.ChatOutcome
+import com.olyxit.mellow.canFocusFieldsItself
+import com.olyxit.mellow.isOnline
 import com.olyxit.mellow.shared.ai.AiActionType
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -111,6 +113,11 @@ fun MiloScreen(
     var listening by remember { mutableStateOf(false) }
     var voiceNote by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
+
+    /** Puts the cursor in the input, where the platform can do that and still open a keyboard. */
+    fun focusInput() {
+        if (canFocusFieldsItself()) runCatching { focusRequester.requestFocus() }
+    }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scroll = rememberScrollState()
@@ -149,7 +156,8 @@ fun MiloScreen(
                 throw e
             } catch (e: Throwable) {
                 app.showMood(MiloEmotion.CONCERNED)
-                entry.failed = "Milo couldn't get an answer just now. Nothing was changed. Try again in a moment."
+                entry.failed = if (!isOnline()) "You're offline, so Milo couldn't answer. Nothing was changed. Try again when you're back online."
+                else "Milo couldn't get an answer just now. Nothing was changed. Try again in a moment."
             }
         }
     }
@@ -179,12 +187,12 @@ fun MiloScreen(
     fun openPast(record: com.olyxit.mellow.shared.store.ChatRecord) {
         if (isBusy()) return
         session.openFrom(record, app.chatHistory(all = true).filter { it.thread == record.thread })
-        runCatching { focusRequester.requestFocus() }
+        focusInput()
     }
 
     fun prefillInput(text: String) {
         input = TextFieldValue(text, TextRange(text.length))
-        runCatching { focusRequester.requestFocus() }
+        focusInput()
     }
 
     fun toggleVoice() {
@@ -218,12 +226,12 @@ fun MiloScreen(
         when {
             reopen != null -> {
                 session.openFrom(reopen, app.chatHistory(all = true).filter { it.thread == reopen.thread })
-                runCatching { focusRequester.requestFocus() }
+                focusInput()
             }
             !prefill.isNullOrBlank() -> send(prefill, forceDeep = deep)
             // Opened from a mic button: start listening, and leave the keyboard down.
             startVoice && voiceAvailable() -> toggleVoice()
-            else -> runCatching { focusRequester.requestFocus() }
+            else -> focusInput()
         }
     }
     DisposableEffect(Unit) { onDispose { if (listening) stopVoice() } }
@@ -245,7 +253,7 @@ fun MiloScreen(
 
     val actions = EntryActions(
         onUndo = { e ->
-            e.turn?.undoBatchId?.let { app.undo(it) }
+            e.undoNote = e.turn?.undoBatchId?.let { app.undo(it) }?.leftAsIsNote
             e.undone = true
             app.setChatOutcome(e.turn?.historyId, ChatOutcome.UNDONE)
         },
@@ -264,7 +272,7 @@ fun MiloScreen(
         onAlwaysAllow = { e -> app.consent = CloudConsent.ALWAYS; run(e) },
         onDeclineCloud = { e -> e.consentDeclined = true },
         onUndoConfirmed = { e ->
-            e.confirmedBatchId?.let { app.undo(it) }
+            e.undoNote = e.confirmedBatchId?.let { app.undo(it) }?.leftAsIsNote
             e.confirmedUndone = true
             app.setChatOutcome(e.turn?.historyId, ChatOutcome.UNDONE)
         },
@@ -303,12 +311,12 @@ fun MiloScreen(
             e.choice = Resolution.DISMISSED
         },
         onUndoChoice = { e ->
-            e.choiceBatchId?.let { app.undo(it) }
+            e.undoNote = e.choiceBatchId?.let { app.undo(it) }?.leftAsIsNote
             e.choiceUndone = true
             app.setChatOutcome(e.turn?.historyId, ChatOutcome.UNDONE)
         },
         onUndoStored = { e ->
-            e.stored?.undoBatchId?.let { app.undo(it) }
+            e.undoNote = e.stored?.undoBatchId?.let { app.undo(it) }?.leftAsIsNote
             e.undone = true
             app.setChatOutcome(e.stored?.id, ChatOutcome.UNDONE)
         },
@@ -381,7 +389,7 @@ fun MiloScreen(
                     onBuildPlan = {
                         if (typed.isNotEmpty()) send(typed, forceDeep = true) else {
                             planMode = true
-                            runCatching { focusRequester.requestFocus() }
+                            focusInput()
                         }
                     }
                 )

@@ -20,12 +20,27 @@ import kotlinx.serialization.json.Json
 interface SnapshotStorage {
     fun read(): String?
     fun write(json: String)
+
+    /**
+     * Keeps [raw] somewhere [write] never touches (a second file or key). Called when the saved
+     * snapshot could not be read, before anything is written over it, so the data can still be
+     * recovered by hand. Does nothing by default; every real storage should override it.
+     */
+    fun backup(raw: String) {}
 }
 
 class InMemorySnapshotStorage(private var json: String? = null) : SnapshotStorage {
+    /** The last unreadable snapshot set aside by [backup], if any. */
+    var backedUp: String? = null
+        private set
+
     override fun read(): String? = json
     override fun write(json: String) {
         this.json = json
+    }
+
+    override fun backup(raw: String) {
+        backedUp = raw
     }
 }
 
@@ -110,11 +125,15 @@ data class ChatRecord(
     val picked: String? = null
 )
 
+/**
+ * [writtenAt] is the `updatedAt` the change gave the row. Undo only reverts a row that still
+ * carries it; anything else was edited since. Null in journals saved before this was recorded.
+ */
 @Serializable
-data class TargetChange(val id: String, val before: Target?)
+data class TargetChange(val id: String, val before: Target?, val writtenAt: Instant? = null)
 
 @Serializable
-data class LogChange(val id: String, val before: TargetLog?)
+data class LogChange(val id: String, val before: TargetLog?, val writtenAt: Instant? = null)
 
 /** The rows one batch of changes touched, as they were before it. `before == null` means the row was created. */
 @Serializable
@@ -123,8 +142,17 @@ data class UndoBatch(
     val createdAt: Instant,
     val summary: String,
     val targets: List<TargetChange> = emptyList(),
-    val logs: List<LogChange> = emptyList()
-)
+    val logs: List<LogChange> = emptyList(),
+    /**
+     * Set only on the batch an undo returns: what it did not revert because it was changed
+     * since, as short labels ("Morning run", "a log on Steps"). Empty when everything went back.
+     */
+    val leftAsIs: List<String> = emptyList()
+) {
+    /** A line to show after an undo that skipped something, or null when it reverted everything. */
+    val leftAsIsNote: String?
+        get() = if (leftAsIs.isEmpty()) null else "${leftAsIs.joinToString(", ")} changed since, left as it is."
+}
 
 /**
  * Offline-first store: an in-memory index, persisted as one JSON snapshot together with the
@@ -148,10 +176,22 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private val pendingSettingKeys = LinkedHashSet<String>()
     private var cachedEvaluator: TargetEvaluator? = null
 
+    /**
+     * True when the saved snapshot could not be read at start-up. The store then starts empty,
+     * and the unreadable text was handed to [SnapshotStorage.backup] before any write.
+     */
+    var startedFromUnreadableSnapshot: Boolean = false
+        private set
+
     init {
         val saved = storage.read()
         if (saved != null) {
             val snapshot = runCatching { json.decodeFromString<StoreSnapshot>(saved) }.getOrNull()
+            if (snapshot == null) {
+                // The next change overwrites the snapshot, so set the unreadable one aside first.
+                startedFromUnreadableSnapshot = true
+                runCatching { storage.backup(saved) }
+            }
             if (snapshot != null) {
                 snapshot.targets.forEach { targets[it.id] = it }
                 snapshot.logs.forEach { logs[it.id] = it }
@@ -363,6 +403,19 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         if (undoJournal.removeAll { it.id == id }) changed()
     }
 
+    /** Rewrites the journal entries in place; used when an undo changes what an older batch should expect. */
+    fun reviseUndoJournal(revise: (UndoBatch) -> UndoBatch) {
+        var touched = false
+        for (i in undoJournal.indices) {
+            val revised = revise(undoJournal[i])
+            if (revised != undoJournal[i]) {
+                undoJournal[i] = revised
+                touched = true
+            }
+        }
+        if (touched) changed()
+    }
+
     // ---------------------------------------------------------------- Milo's history (local only)
 
     /** Exchanges with Milo, oldest first. [thread] null returns every thread. */
@@ -510,34 +563,54 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         return switched
     }
 
-    /** The outbox as a request. Pass the same request back to [applySyncResponse]. */
-    fun pendingSync(deviceId: String): SyncRequest = SyncRequest(
-        deviceId = deviceId,
-        cursor = cursor,
-        targets = pendingTargetIds.mapNotNull { targets[it] },
-        logs = pendingLogIds.filterNot(::isHeldBack).mapNotNull { logs[it] },
-        settings = pendingSettingKeys.mapNotNull { accountSettings[it] }
-    )
+    /**
+     * The next part of the outbox as a request: at most [maxRows] rows, tasks first (a parent
+     * before its parts), then logs, then settings. A large outbox goes up over several requests.
+     * Pass the same request back to [applySyncResponse].
+     */
+    fun pendingSync(deviceId: String, maxRows: Int = SYNC_BATCH_ROWS): SyncRequest {
+        val limit = maxRows.coerceAtLeast(1)
+        val sendTargets = pendingTargetIds.mapNotNull { targets[it] }.sortedBy(::depthOf).take(limit)
+        val sendLogs = pendingLogIds.asSequence().filterNot(::isHeldBack).mapNotNull { logs[it] }.take(limit - sendTargets.size).toList()
+        val sendSettings = pendingSettingKeys.asSequence().mapNotNull { accountSettings[it] }.take(limit - sendTargets.size - sendLogs.size).toList()
+        return SyncRequest(deviceId = deviceId, cursor = cursor, targets = sendTargets, logs = sendLogs, settings = sendSettings)
+    }
+
+    /** How many parents sit above [target]; the walk stops at a missing parent or a loop. */
+    private fun depthOf(target: Target): Int {
+        var depth = 0
+        var parent = target.parentId?.let { targets[it] }
+        while (parent != null && depth < 32) {
+            depth++
+            parent = parent.parentId?.let { targets[it] }
+        }
+        return depth
+    }
 
     /**
      * Merges server rows (last write wins on updatedAt) and clears the outbox entries that were
-     * in [sent] and have not been edited again since.
+     * in [sent] and have not been edited again since. Rows that were not in [sent] stay queued.
+     * A row that was sent, not edited since, and comes back the same but for an earlier
+     * `updatedAt` was re-stamped by the server (this device's clock runs ahead); its stamp is taken.
      */
     fun applySyncResponse(sent: SyncRequest, response: SyncResponse) {
-        sent.targets.forEach { if (targets[it.id]?.updatedAt == it.updatedAt) pendingTargetIds -= it.id }
-        sent.logs.forEach { if (logs[it.id]?.updatedAt == it.updatedAt) pendingLogIds -= it.id }
+        val settledTargets = sent.targets.filter { targets[it.id]?.updatedAt == it.updatedAt }.map { it.id }.toSet()
+        val settledLogs = sent.logs.filter { logs[it.id]?.updatedAt == it.updatedAt }.map { it.id }.toSet()
+        val settledSettings = sent.settings.filter { accountSettings[it.key]?.updatedAt == it.updatedAt }.map { it.key }.toSet()
+        pendingTargetIds -= settledTargets
+        pendingLogIds -= settledLogs
+        pendingSettingKeys -= settledSettings
         response.targets.forEach { remote ->
             val local = targets[remote.id]
-            if (local == null || remote.updatedAt >= local.updatedAt) targets[remote.id] = remote
+            if (local == null || remote.updatedAt >= local.updatedAt || (remote.id in settledTargets && remote.copy(updatedAt = local.updatedAt) == local)) targets[remote.id] = remote
         }
         response.logs.forEach { remote ->
             val local = logs[remote.id]
-            if (local == null || remote.updatedAt >= local.updatedAt) logs[remote.id] = remote
+            if (local == null || remote.updatedAt >= local.updatedAt || (remote.id in settledLogs && remote.copy(updatedAt = local.updatedAt) == local)) logs[remote.id] = remote
         }
-        sent.settings.forEach { if (accountSettings[it.key]?.updatedAt == it.updatedAt) pendingSettingKeys -= it.key }
         response.settings.forEach { remote ->
             val local = accountSettings[remote.key]
-            if (local == null || remote.updatedAt >= local.updatedAt) accountSettings[remote.key] = remote
+            if (local == null || remote.updatedAt >= local.updatedAt || (remote.key in settledSettings && remote.copy(updatedAt = local.updatedAt) == local)) accountSettings[remote.key] = remote
         }
         cursor = response.cursor
         changed()
@@ -563,6 +636,9 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         const val MAX_UNDO_BATCHES = 20
         const val MAX_CHAT_RECORDS = 200
         const val CHAT_KEEP_DAYS = 90
+
+        /** Rows sent in one sync request. Well under the server's limit of 5,000 rows per request. */
+        const val SYNC_BATCH_ROWS = 1_000
 
         /** The timestamp of a setting moved from the device to the account: older than any real choice. */
         val MOVED_FROM_DEVICE_AT: Instant = Instant.fromEpochMilliseconds(1)

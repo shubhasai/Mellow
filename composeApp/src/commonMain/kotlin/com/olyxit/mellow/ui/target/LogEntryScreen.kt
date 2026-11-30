@@ -228,7 +228,7 @@ private fun MetricStepper(label: String, text: String, step: Double, onChange: (
         Text(label, style = MellowTheme.type.rowTitle, modifier = Modifier.weight(1f))
         CircleAction(
             icon = MellowIcons.Minus,
-            size = 36.dp,
+            size = 44.dp,
             contentDescription = "Less",
             onClick = { onChange(plain(((parseAmount(text) ?: 0.0) - step).coerceAtLeast(0.0))) }
         )
@@ -242,7 +242,7 @@ private fun MetricStepper(label: String, text: String, step: Double, onChange: (
         )
         CircleAction(
             icon = MellowIcons.Plus,
-            size = 36.dp,
+            size = 44.dp,
             contentDescription = "More",
             onClick = { onChange(plain((parseAmount(text) ?: 0.0) + step)) }
         )

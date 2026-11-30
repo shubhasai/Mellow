@@ -238,7 +238,7 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
                 turn.applied.forEach { DoneLine(it.summary, struck = entry.undone) }
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     when {
-                        entry.undone -> Muted("Undone. Nothing from this is left.")
+                        entry.undone -> Muted(entry.undoNote?.let { "Undone, except: $it" } ?: "Undone. Nothing from this is left.")
                         turn.undoBatchId != null -> TextLink("Undo", { actions.onUndo(entry) }, color = MellowColors.Sage)
                     }
                 }
@@ -287,7 +287,7 @@ private fun ChoiceView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) 
                     if (picked != null) DoneLine(picked.action.summary, struck = entry.choiceUndone)
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         when {
-                            entry.choiceUndone -> Muted("Undone. Nothing from this is left.")
+                            entry.choiceUndone -> Muted(entry.undoNote?.let { "Undone, except: $it" } ?: "Undone. Nothing from this is left.")
                             picked == null -> Muted("Answered below.")
                             entry.choiceBatchId != null -> TextLink("Undo", { actions.onUndoChoice(entry) }, color = MellowColors.Sage)
                         }
@@ -324,7 +324,7 @@ private fun StoredView(entry: MiloEntry, record: ChatRecord, actions: EntryActio
                 record.changes.forEach { DoneLine(it, struck = undone) }
                 val batch = record.undoBatchId
                 when {
-                    undone -> Muted("Undone. Nothing from this is left.")
+                    undone -> Muted(entry.undoNote?.let { "Undone, except: $it" } ?: "Undone. Nothing from this is left.")
                     batch != null && actions.canUndo(batch) -> TextLink("Undo", { actions.onUndoStored(entry) }, color = MellowColors.Sage)
                 }
             }
@@ -502,7 +502,7 @@ private fun PendingView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions)
             }
             Resolution.ADDED -> Row(verticalAlignment = Alignment.CenterVertically) {
                 if (entry.confirmedUndone) {
-                    Muted("Undone. Nothing from this is left.")
+                    Muted(entry.undoNote?.let { "Undone, except: $it" } ?: "Undone. Nothing from this is left.")
                 } else {
                     Muted(if (destructive) "Done." else if (isPlan) "Added." else "Done.")
                     if (entry.confirmedBatchId != null) TextLink("Undo", { actions.onUndoConfirmed(entry) }, color = MellowColors.Sage)

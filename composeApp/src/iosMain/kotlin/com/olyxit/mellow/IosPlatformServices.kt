@@ -166,6 +166,11 @@ class FileSnapshotStorage(private val path: String) : SnapshotStorage {
         // atomically = true writes to a temporary file first, so a crash cannot truncate the snapshot.
         NSString.create(string = json).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
     }
+
+    /** The unreadable snapshot, kept beside the real one so it can be recovered by hand. */
+    override fun backup(raw: String) {
+        NSString.create(string = raw).writeToFile("$path.unreadable", atomically = true, encoding = NSUTF8StringEncoding, error = null)
+    }
 }
 
 actual fun currentPlatform(): Platform = Platform.IOS
@@ -202,6 +207,9 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         )
     }.getOrNull()
 }
+
+@OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+actual fun isDeveloperBuild(): Boolean = kotlin.native.Platform.isDebugBinary
 
 actual fun isOnline(): Boolean = IosServices.native?.isOnline() ?: true
 
@@ -244,6 +252,16 @@ actual fun healthAvailable(): Boolean = IosServices.native?.healthAvailable() ==
 actual fun healthProvider(): HealthProvider? = HealthProvider.APPLE_HEALTH
 
 actual fun remindersAvailable(): Boolean = IosServices.native != null
+
+// The Swift scheduler asks for permission on every call (iOS shows the prompt only once) and
+// says so when it is refused. An empty plan clears pending reminders; the caller plans them again.
+// iOS asks by itself after sign-in ([askForNotifications]); there is nothing to tap for.
+actual fun notificationsNeedATap(): Boolean = false
+
+actual fun askForNotificationsFromTap(onResult: (Boolean) -> Unit) = onResult(false)
+
+actual suspend fun askForNotifications(): Boolean =
+    remindersAvailable() && !scheduleReminders(emptyList()).startsWith("Notifications are not allowed")
 
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
     val native = IosServices.native ?: return "Swift bridge not registered"

@@ -7,6 +7,25 @@
 // Inference goes through Firebase AI Logic's hybrid API, so the SDK itself decides between
 // Chrome's built-in Gemini Nano and cloud Gemini according to the mode Kotlin's HybridRouter chose.
 
+// The on-screen keyboard on iOS 27 (see iosKeyboardFix.js). It only needs to be in place before
+// the first tap on a text field, so loading it from here is early enough.
+{
+  const s = document.createElement("script");
+  s.src = "iosKeyboardFix.js";
+  document.head.appendChild(s);
+}
+
+// Keyboard diagnostics, off unless the address has ?debug=1 (see kbdebug.js). Loaded here so
+// it is in place before the first tap; nothing else in the app depends on it.
+{
+  const q = new URLSearchParams(self.location.search);
+  if (q.has("debug")) {
+    const s = document.createElement("script");
+    s.src = "kbdebug.js";
+    document.head.appendChild(s);
+  }
+}
+
 const FIREBASE_VERSION = "13.4.0";
 const cdn = (name) => `https://www.gstatic.com/firebasejs/${FIREBASE_VERSION}/firebase-${name}.js`;
 

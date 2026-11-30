@@ -23,6 +23,9 @@ internal class MiloEntry(val message: String, val deep: Boolean) {
     /** The applied batch was undone. */
     var undone by mutableStateOf(false)
 
+    /** Set when an undo left something as it is because it had been changed since. */
+    var undoNote by mutableStateOf<String?>(null)
+
     var pending by mutableStateOf(Resolution.OPEN)
     var confirmedBatchId by mutableStateOf<String?>(null)
     var confirmedUndone by mutableStateOf(false)

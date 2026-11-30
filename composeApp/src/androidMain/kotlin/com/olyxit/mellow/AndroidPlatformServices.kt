@@ -1,5 +1,11 @@
 package com.olyxit.mellow
 
+import android.os.Build
+
+import android.app.NotificationManager
+
+import android.Manifest
+
 import android.app.Activity
 import android.content.Context
 import androidx.credentials.CredentialManager
@@ -123,6 +129,12 @@ class FileSnapshotStorage(private val file: File) : SnapshotStorage {
             if (!temp.renameTo(file)) file.writeText(json)
         }.onFailure { Log.w(TAG, "Could not save the snapshot", it) }
     }
+
+    /** The unreadable snapshot, kept beside the real one so it can be recovered by hand. */
+    override fun backup(raw: String) {
+        runCatching { File(file.parentFile, file.name + ".unreadable").writeText(raw) }
+            .onFailure { Log.w(TAG, "Could not set the unreadable snapshot aside", it) }
+    }
 }
 
 actual fun currentPlatform(): Platform = Platform.ANDROID
@@ -175,13 +187,16 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
     )
 }
 
+actual fun isDeveloperBuild(): Boolean =
+    AndroidServices.appContext?.let { it.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 } ?: false
+
 actual fun isOnline(): Boolean = AndroidServices.isOnline()
 
-// Voice and local reminders are iOS-only for now (see the build timeline's cut-list).
-actual fun voiceAvailable(): Boolean = false
+/** Android's speech recognizer, on-device where the phone has it (see [AndroidVoice]). */
+actual fun voiceAvailable(): Boolean = AndroidVoice.available(AndroidServices.appContext)
 actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) =
-    onDone(null, "Voice input is not available on Android yet.")
-actual fun stopVoice() {}
+    AndroidVoice.start(AndroidServices.appContext, onPartial, onDone)
+actual fun stopVoice() = AndroidVoice.stop()
 
 /** Health Connect; asks for permission the first time (see [AndroidHealthConnect]). */
 actual suspend fun readHealth(days: Int): HealthRead = AndroidHealthConnect.read(AndroidServices.appContext, days)
@@ -189,9 +204,22 @@ actual suspend fun readHealth(days: Int): HealthRead = AndroidHealthConnect.read
 actual fun healthAvailable(): Boolean = AndroidHealthConnect.available(AndroidServices.appContext)
 
 actual fun healthProvider(): HealthProvider? = HealthProvider.HEALTH_CONNECT
-actual fun remindersAvailable(): Boolean = false
+actual fun remindersAvailable(): Boolean = true
 
-actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on Android yet."
+actual suspend fun askForNotifications(): Boolean {
+    val context = AndroidServices.appContext ?: return false
+    if (Build.VERSION.SDK_INT >= 33 && !AndroidPermissions.await(context, Manifest.permission.POST_NOTIFICATIONS)) return false
+    return context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false
+}
+
+// Android asks by itself after sign-in ([askForNotifications]); there is nothing to tap for.
+actual fun notificationsNeedATap(): Boolean = false
+
+actual fun askForNotificationsFromTap(onResult: (Boolean) -> Unit) = onResult(false)
+
+/** Local notifications from AlarmManager (see [AndroidReminders]). */
+actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String =
+    AndroidReminders.schedule(AndroidServices.appContext, reminders)
 
 actual fun syncBaseUrl(): String = PRODUCTION_SYNC_URL
 
