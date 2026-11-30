@@ -1,5 +1,6 @@
 package com.olyxit.mellow.ui.milo
 
+import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.PeriodStatus
 import com.olyxit.mellow.shared.model.TrackingMode
 import com.olyxit.mellow.ui.AppState
@@ -74,7 +75,16 @@ fun miloThought(app: AppState): MiloThought? {
         val done = slotsDone(ev, t.id, today)
         t.reminderTimes.filter { it <= clock && it !in done }.maxOrNull()?.let { t to it }
     }.maxByOrNull { it.second }?.let { (t, slot) ->
-        return MiloThought("${t.title} was set for ${clockLabel(slot)}. Tick it off when it's done.", "Open it", Route.Target(t.id))
+        val e = evals[t.id]
+        val text = when {
+            // Filled in from health data: there is nothing to tick, so say where it stands.
+            t.dataSource != DataSource.MANUAL -> healthNudge(t, e?.currentValue, e?.targetValue)
+            // One tick per set time (doses, say), or a plain tick.
+            t.trackingMode == TrackingMode.CHECKLIST || (t.targetValue ?: 1.0) <= t.reminderTimes.size ->
+                "${t.title} was set for ${clockLabel(slot)}. Tick it off when it's done."
+            else -> "${t.title} was set for ${clockLabel(slot)}. Add it when you have."
+        }
+        return MiloThought(text, "Open it", Route.Target(t.id))
     }
 
     // 3. A plan day due today and not started, when the rest of the day looks light.
@@ -124,4 +134,26 @@ fun miloThought(app: AppState): MiloThought? {
         }
     }
     return null
+}
+
+/**
+ * What Milo says about a task that fills in from health data once its reminder time has passed:
+ * how much is still to go before the period ends, or how much room a limit has left.
+ */
+private fun healthNudge(t: com.olyxit.mellow.shared.model.Target, current: Double?, goal: Double?): String {
+    val ends = when (t.recurrence.type) {
+        com.olyxit.mellow.shared.model.RecurrenceType.DAILY -> "before the day ends"
+        com.olyxit.mellow.shared.model.RecurrenceType.WEEKLY -> "before the week ends"
+        com.olyxit.mellow.shared.model.RecurrenceType.MONTHLY -> "before the month ends"
+        else -> ""
+    }
+    val now = current ?: 0.0
+    val adds = t.aggregation == com.olyxit.mellow.shared.model.Aggregation.SUM
+    return when {
+        goal == null || !adds -> "${t.title} is at ${progressText(current, goal, t.unit)}."
+        t.trackingMode == TrackingMode.STAY_UNDER ->
+            if (now <= goal) "${t.title}: ${amount(goal - now, t.unit)} left $ends".trim() + "." else "${t.title} is ${amount(now - goal, t.unit)} over."
+        now <= 0.0 -> "${t.title}: ${amount(goal, t.unit)} to go $ends".trim() + "."
+        else -> "${amount(goal - now, t.unit)} to go on ${t.title} $ends".trim() + ". ${amount(now, t.unit)} so far."
+    }
 }
