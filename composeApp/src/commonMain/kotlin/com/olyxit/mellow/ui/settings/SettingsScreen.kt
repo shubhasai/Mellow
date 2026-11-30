@@ -254,8 +254,12 @@ fun SettingsScreen() {
                         trailing = if (busy == Op.HEALTH || app.healthSyncing) ({ RowStatus("Reading…") }) else null
                     )
                     SettingsRow(
-                        title = "Upload health readings",
-                        subtitle = if (app.healthUpload) "Readings sync with your account" else "Readings stay on this device",
+                        title = "Share health readings across devices",
+                        subtitle = if (app.healthUpload) {
+                            "Steps and other readings sync with your account, so your other devices show them"
+                        } else {
+                            "Steps and other readings stay on this device only"
+                        },
                         trailing = { SageSwitch(checked = app.healthUpload, onCheckedChange = { app.healthUpload = it; app.changed() }) }
                     )
                 }

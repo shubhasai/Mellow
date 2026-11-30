@@ -167,6 +167,22 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         set(value) {
             healthUploadState = value
             store.syncHealthData = value
+            // Any answer, from the one-time ask or from Settings, settles the question.
+            healthUploadAsked = true
+            store.setSetting(KEY_HEALTH_UPLOAD_ASKED, DONE)
+            revision++
+            if (value) scope.launch { autoSyncNow(force = true) }
+        }
+
+    /** Whether the user has already been asked (or decided in Settings) about sharing health readings. */
+    var healthUploadAsked by mutableStateOf(store.setting(KEY_HEALTH_UPLOAD_ASKED) == DONE || store.syncHealthData)
+        private set
+
+    /** Health readings waiting on this device because sharing them is off. */
+    val healthReadingsKeptHere: Int
+        get() {
+            revision
+            return store.heldBackHealthCount
         }
 
     val timeZone: TimeZone get() = TimeZone.currentSystemDefault()
@@ -511,6 +527,7 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     }
 
     companion object {
+        private const val KEY_HEALTH_UPLOAD_ASKED = "healthUploadAsked"
         private const val KEY_AUTO_SYNC = "autoSync"
         private const val KEY_LAST_SYNC = "lastSyncedAt"
         private const val ON = "on"

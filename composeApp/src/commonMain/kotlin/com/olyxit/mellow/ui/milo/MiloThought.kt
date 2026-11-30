@@ -45,6 +45,17 @@ fun miloThought(app: AppState): MiloThought? {
         )
     }
 
+    // Asked once: health readings stay on this device unless the user wants them everywhere.
+    if (!app.healthUploadAsked && !app.healthUpload && app.account != null && app.healthReadingsKeptHere > 0) {
+        return MiloThought(
+            text = "Your health readings, like steps, are staying on this device. Shall I share them with your other devices too?",
+            actionLabel = "Yes, share them",
+            dismissLabel = "Keep them here",
+            onAction = { app.healthUpload = true },
+            onDismiss = { app.healthUpload = false }
+        )
+    }
+
     val voice = app.miloVoice
     if (voice == MiloVoice.ONLY_WHEN_ASKED) return null
 

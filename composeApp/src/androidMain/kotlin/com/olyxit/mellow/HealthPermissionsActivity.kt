@@ -74,7 +74,7 @@ private fun HealthPermissionsScreen(onDone: () -> Unit) {
             Section(
                 "Where it stays",
                 "Readings stay on this device. They are only sent to your Mellow account if you turn on " +
-                    "“Upload health readings” in Mellow’s Settings, and you can turn that off again at any time."
+                    "“Share health readings across devices” in Mellow’s Settings, and you can turn that off again at any time."
             )
             Section(
                 "Changing your mind",
