@@ -438,6 +438,23 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         changed()
     }
 
+    /**
+     * Moves a preference that used to be kept on this device only onto the account, so it syncs.
+     * A choice the account already has wins. The moved value is stamped as old as a value can be,
+     * so when this device first meets a choice made on another device, that one wins too.
+     * Returns true when there was a device value to move.
+     */
+    fun moveSettingToAccount(key: String): Boolean {
+        val local = localSettings[key] ?: return false
+        localSettings.remove(key)
+        if (local.isNotBlank() && key !in accountSettings) {
+            accountSettings[key] = AccountSetting(key, local, MOVED_FROM_DEVICE_AT)
+            pendingSettingKeys += key
+        }
+        changed()
+        return true
+    }
+
     fun setSetting(key: String, value: String) {
         if (localSettings[key] != value) {
             localSettings[key] = value
@@ -546,6 +563,9 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         const val MAX_UNDO_BATCHES = 20
         const val MAX_CHAT_RECORDS = 200
         const val CHAT_KEEP_DAYS = 90
+
+        /** The timestamp of a setting moved from the device to the account: older than any real choice. */
+        val MOVED_FROM_DEVICE_AT: Instant = Instant.fromEpochMilliseconds(1)
     }
 
     private fun changed() {

@@ -59,6 +59,8 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
         app.mutate { clearForFreshPull() }
         // The photos kept on this device belonged to the account that left.
         runCatching { app.media.clearDevice() }
+        // Its preferences left with it: back to the defaults until the next account brings its own.
+        app.applyAccountSettings()
         // Signed out means starting over: back to the welcome and sign-in screens.
         app.showOnboardingAgain()
         return AccountChange.SignedOut
