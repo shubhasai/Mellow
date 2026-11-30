@@ -2,6 +2,8 @@ package com.olyxit.mellow.server
 
 import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.model.AccountSetting
+import com.olyxit.mellow.shared.model.Attachment
+import com.olyxit.mellow.shared.model.AttachmentType
 import com.olyxit.mellow.shared.model.DeviceRegistration
 import com.olyxit.mellow.shared.model.SyncRequest
 import com.olyxit.mellow.shared.model.SyncResponse
@@ -147,6 +149,20 @@ class ApplicationTest {
     fun malformedBodyIsABadRequestNotAServerError() = server {
         val response = client.post("/sync") { bearerAuth("token-alice"); contentType(ContentType.Application.Json); setBody("{not json") }
         assertEquals(HttpStatusCode.BadRequest, response.status)
+    }
+
+    @Test
+    fun attachmentsThatAreNotWebLinksAreRejectedAndNothingIsStored() = server {
+        fun withLink(id: String, url: String) = target(id, "Leg press", t0).copy(attachments = listOf(Attachment("a-$id", AttachmentType.LINK, url)))
+        val bad = SyncRequest("phone", targets = listOf(withLink("t-ok", "https://example.com/form"), withLink("t-bad", "file:///etc/passwd")))
+        val response = client.post("/sync") {
+            bearerAuth("token-alice"); contentType(ContentType.Application.Json); setBody(json.encodeToString(SyncRequest.serializer(), bad))
+        }
+        assertEquals(HttpStatusCode.BadRequest, response.status)
+        assertTrue(client.sync("alice", SyncRequest("laptop")).targets.isEmpty())
+
+        val good = client.sync("alice", SyncRequest("phone", targets = listOf(withLink("t-ok", "https://example.com/form"))))
+        assertEquals(1, client.sync("alice", SyncRequest("laptop")).targets.size, good.toString())
     }
 
     @Test

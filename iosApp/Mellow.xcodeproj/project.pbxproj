@@ -17,6 +17,7 @@
 		7911678B5153B86BB69173E7 /* ContentView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9415882EB7308ACA324235FC /* ContentView.swift */; };
 		7B073F58A450C19B5C274542 /* GoogleSignIn in Frameworks */ = {isa = PBXBuildFile; productRef = DE67E4093E1CF7B5B0E1884A /* GoogleSignIn */; };
 		A08DD9725E104FB229C1F1F0 /* FirebaseMessaging in Frameworks */ = {isa = PBXBuildFile; productRef = 148BB48C857E17754595D70F /* FirebaseMessaging */; };
+		B2A1F295E55E138488ED81A2 /* SwiftMediaBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2DC0C5459E88AF2E26B59F1 /* SwiftMediaBridge.swift */; };
 		B8CB42748989BC3F495D8A0C /* FirebaseAILogic in Frameworks */ = {isa = PBXBuildFile; productRef = BCD5DFBA3DC745CDEAC0BF1F /* FirebaseAILogic */; };
 		DD556CD1050176FDF9DEC29E /* SwiftReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0DDE820446B6C74CE1DCC6 /* SwiftReminderScheduler.swift */; };
 		F3B4C9E871C85FDECCA87B5F /* iOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BB21D74C2B39A8424079E89 /* iOSApp.swift */; };
@@ -36,6 +37,7 @@
 		AA0DDE820446B6C74CE1DCC6 /* SwiftReminderScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftReminderScheduler.swift; sourceTree = "<group>"; };
 		AD6665A828CB25FC388F60FE /* Mellow.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Mellow.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		D780551ECCC5D10D7D1B3A71 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
+		F2DC0C5459E88AF2E26B59F1 /* SwiftMediaBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftMediaBridge.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -75,6 +77,7 @@
 				5B2D936456751554D73F8938 /* MiloGenerable.swift */,
 				13F40A66B3750A30C6ED55E9 /* SwiftFirebaseAiBridge.swift */,
 				3DD6E1DF034C2BE46446D611 /* SwiftHealthKitBridge.swift */,
+				F2DC0C5459E88AF2E26B59F1 /* SwiftMediaBridge.swift */,
 				AA0DDE820446B6C74CE1DCC6 /* SwiftReminderScheduler.swift */,
 				921058DFE44AEF621C8B1B11 /* SwiftVoiceBridge.swift */,
 			);
@@ -192,7 +195,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "if [ \"YES\" = \"$OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED\" ]; then\n  echo \"Skipping Gradle build task invocation due to OVERRIDE_KOTLIN_BUILD_IDE_SUPPORTED environment variable set to \\\"YES\\\"\"\n  exit 0\nfi\ncd \"$SRCROOT/..\"\n# Xcode does not inherit the shell's JAVA_HOME and picks the newest installed JDK, which\n# can be newer than this Gradle/Kotlin toolchain supports. Prefer JDK 21, then 17.\nif [ -z \"$JAVA_HOME\" ]; then\n  for version in 21 17; do\n    candidate=$(/usr/libexec/java_home -v \"$version\" 2>/dev/null) || continue\n    if \"$candidate/bin/java\" -version 2>&1 | grep -q \"version \\\"$version\\.\"; then\n      export JAVA_HOME=\"$candidate\"\n      break\n    fi\n  done\nfi\necho \"Building the Kotlin framework with JAVA_HOME=${JAVA_HOME:-<system default>}\"\n./gradlew :composeApp:embedAndSignAppleFrameworkForXcode";
+			shellScript = "cd \"$SRCROOT/..\"\n# Xcode does not inherit the shell's JAVA_HOME and picks the newest installed JDK, which\n# can be newer than this Gradle/Kotlin toolchain supports. Prefer JDK 21, then 17.\nif [ -z \"$JAVA_HOME\" ]; then\n  for version in 21 17; do\n    candidate=$(/usr/libexec/java_home -v \"$version\" 2>/dev/null) || continue\n    if \"$candidate/bin/java\" -version 2>&1 | grep -q \"version \\\"$version\\.\"; then\n      export JAVA_HOME=\"$candidate\"\n      break\n    fi\n  done\nfi\necho \"Building the Kotlin framework with JAVA_HOME=${JAVA_HOME:-<system default>}\"\n./gradlew :composeApp:embedAndSignAppleFrameworkForXcode\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 
@@ -205,6 +208,7 @@
 				30D43D37D38D8955B4AB47AF /* MiloGenerable.swift in Sources */,
 				6AEBD34CF03A6FC8A81A1510 /* SwiftFirebaseAiBridge.swift in Sources */,
 				088647B881DFBA59D0DA9AF2 /* SwiftHealthKitBridge.swift in Sources */,
+				B2A1F295E55E138488ED81A2 /* SwiftMediaBridge.swift in Sources */,
 				DD556CD1050176FDF9DEC29E /* SwiftReminderScheduler.swift in Sources */,
 				F91C418F24C97AB7ACE4DDAB /* SwiftVoiceBridge.swift in Sources */,
 				F3B4C9E871C85FDECCA87B5F /* iOSApp.swift in Sources */,

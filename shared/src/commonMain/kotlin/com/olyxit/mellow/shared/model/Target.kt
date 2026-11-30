@@ -70,5 +70,7 @@ data class Attachment(
     val id: String,
     val type: AttachmentType,
     val url: String,
-    val caption: String = ""
+    val caption: String = "",
+    /** Size of an uploaded photo, so every device can add up the account's storage. 0 for a plain link. */
+    val bytes: Long = 0
 )

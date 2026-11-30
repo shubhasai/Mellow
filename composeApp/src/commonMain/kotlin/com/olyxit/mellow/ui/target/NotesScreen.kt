@@ -4,6 +4,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
@@ -13,7 +15,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.input.KeyboardType
+import com.olyxit.mellow.PickedPhoto
+import com.olyxit.mellow.photosAvailable
+import com.olyxit.mellow.pickPhoto
+import com.olyxit.mellow.shared.engine.AttachmentRules
+import com.olyxit.mellow.shared.media.AddPhoto
+import com.olyxit.mellow.shared.media.MediaLimits
+import com.olyxit.mellow.shared.media.MediaLinks
 import com.olyxit.mellow.shared.model.Attachment
+import kotlinx.coroutines.launch
 import com.olyxit.mellow.shared.model.AttachmentType
 import com.olyxit.mellow.shared.model.LogIds
 import com.olyxit.mellow.ui.LocalAppState
@@ -65,7 +75,8 @@ fun TargetNotesScreen(targetId: String) {
         if (!hasDetails && target.attachments.isEmpty()) {
             Text("Nothing here yet. Form cues, a link to a video, a photo of the machine settings: anything worth keeping.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
         }
-        val photos = target.attachments.filter { it.type == AttachmentType.IMAGE || it.type == AttachmentType.GIF }
+        val uploaded = target.attachments.filter(MediaLinks::isUploadedPhoto)
+        val photos = target.attachments.filter { (it.type == AttachmentType.IMAGE || it.type == AttachmentType.GIF) && it !in uploaded }
         val videos = target.attachments.filter { it.type == AttachmentType.VIDEO }
         val links = target.attachments.filter { it.type == AttachmentType.LINK }
         // On a wide panel the notes read on the left and the photos and links sit beside them.
@@ -80,7 +91,11 @@ fun TargetNotesScreen(targetId: String) {
                 }
             },
             end = {
-                listOf("Photos" to photos, "Videos" to videos, "Links" to links).forEach { (label, items) ->
+                if (uploaded.isNotEmpty()) {
+                    SectionLabel("Photos")
+                    NotePhotoGrid(uploaded)
+                }
+                listOf((if (uploaded.isEmpty()) "Photos" else "Photo links") to photos, "Videos" to videos, "Links" to links).forEach { (label, items) ->
                     if (items.isNotEmpty()) {
                         SectionLabel(label)
                         Column {
@@ -108,8 +123,52 @@ fun NoteEditorScreen(targetId: String) {
     var caption by remember(targetId) { mutableStateOf("") }
     var isPhoto by remember(targetId) { mutableStateOf(false) }
     var armedRemoval by remember(targetId) { mutableStateOf<String?>(null) }
+    val scope = rememberCoroutineScope()
+    var picking by remember(targetId) { mutableStateOf(false) }
+    var photoNote by remember(targetId) { mutableStateOf<String?>(null) }
+    // Photos picked on this visit. Until Save they are on no task, so leaving without saving drops them.
+    val pickedHere = remember(targetId) { mutableStateListOf<Attachment>() }
+    var saved by remember(targetId) { mutableStateOf(false) }
+    val full = attachments.size >= AttachmentRules.MAX_PER_ROW
+    val signedIn = app.account?.isGuest == false
+
+    DisposableEffect(targetId) {
+        onDispose {
+            val dropped = if (saved) emptyList() else pickedHere.toList()
+            if (dropped.isNotEmpty()) app.scope.launch { dropped.forEach { app.media.remove(it) } }
+        }
+    }
+
+    fun addPhoto() {
+        if (picking || full) return
+        picking = true
+        photoNote = null
+        scope.launch {
+            try {
+                when (val picked = pickPhoto()) {
+                    PickedPhoto.Cancelled -> {}
+                    is PickedPhoto.Failed -> photoNote = picked.message
+                    is PickedPhoto.Picked -> when (val added = app.media.add(picked.jpeg, caption, app.store.targets(), app.store.logs())) {
+                        is AddPhoto.Added -> {
+                            attachments += added.attachment
+                            pickedHere += added.attachment
+                            caption = ""
+                        }
+                        AddPhoto.SignInNeeded -> photoNote = "Sign in to add photos."
+                        AddPhoto.NotAPhoto -> photoNote = "That photo could not be read."
+                        AddPhoto.TooLarge -> photoNote = "That photo is too large, even after making it smaller."
+                        is AddPhoto.StorageFull -> photoNote =
+                            "Your photo storage is full (${MediaLimits.QUOTA_BYTES / (1024 * 1024)} MB). Remove a photo to add another."
+                    }
+                }
+            } finally {
+                picking = false
+            }
+        }
+    }
 
     fun pending(): Attachment? {
+        if (full) return null
         val clean = notesCleanUrl(url) ?: return null
         return Attachment(
             id = LogIds.random(),
@@ -134,6 +193,11 @@ fun NoteEditorScreen(targetId: String) {
             PrimaryButton("Save", onClick = {
                 val all = attachments.toList() + listOfNotNull(pending())
                 app.saveTarget(target.copy(details = details.trimEnd(), attachments = all))
+                saved = true
+                // Photos taken off the task leave storage too (ones picked and removed on this visit already did).
+                val kept = all.map { it.id }.toSet()
+                val removed = target.attachments.filter { it.id !in kept && MediaLinks.isUploadedPhoto(it) }
+                if (removed.isNotEmpty()) app.scope.launch { removed.forEach { app.media.remove(it) } }
                 nav.pop()
             })
         }
@@ -164,18 +228,34 @@ fun NoteEditorScreen(targetId: String) {
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri)
                 )
                 MellowField(value = caption, onValueChange = { caption = it }, placeholder = "What it is (optional)")
-                ChoiceChip("It is a photo", selected = isPhoto, onClick = { isPhoto = !isPhoto })
-                Text(
-                    "There is no photo upload yet. Paste a link to a photo and it is kept with the notes.",
-                    style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
-                )
-                val canAdd = notesCleanUrl(url) != null
+                ChoiceChip("The link is a photo", selected = isPhoto, onClick = { isPhoto = !isPhoto })
+                val canAdd = !full && notesCleanUrl(url) != null
                 SmallPillButton(
                     "Add link",
                     onClick = { addPending() },
                     icon = MellowIcons.Plus,
                     modifier = Modifier.alpha(if (canAdd) 1f else 0.45f)
                 )
+
+                if (photosAvailable()) {
+                    SectionLabel("Add a photo")
+                    if (signedIn) {
+                        SmallPillButton(
+                            if (picking) "Opening photos" else "Add a photo",
+                            onClick = { addPhoto() },
+                            icon = MellowIcons.Photo,
+                            modifier = Modifier.alpha(if (picking || full) 0.45f else 1f)
+                        )
+                    }
+                    Text(
+                        photoNote ?: when {
+                            !signedIn -> "Sign in to add photos. A link to a photo works without signing in."
+                            full -> "A task can keep at most ${AttachmentRules.MAX_PER_ROW} links and photos."
+                            else -> "Photos are made smaller, kept with your account and shown only to you."
+                        },
+                        style = MellowTheme.type.bodySmall.copy(color = if (photoNote != null) MellowColors.AmberText else MellowColors.Muted)
+                    )
+                }
 
                 if (attachments.isNotEmpty()) {
                     SectionLabel("Saved with this task")
@@ -184,11 +264,14 @@ fun NoteEditorScreen(targetId: String) {
                             val armed = armedRemoval == a.id
                             ListRow(
                                 title = notesTitle(a),
-                                subtitle = if (armed) "Tap remove again to take it off" else notesSubtitle(a),
+                                subtitle = if (armed) "Tap remove again to take it off" else notesSubtitle(a).ifBlank { null },
+                                leading = if (MediaLinks.isUploadedPhoto(a)) ({ NotePhotoThumb(a.copy(caption = ""), size = 44.dp) }) else null,
                                 trailing = {
                                     if (armed) {
                                         TextLink("Remove", onClick = {
                                             attachments.removeAll { it.id == a.id }
+                                            // Picked on this visit and never saved: nothing else refers to it.
+                                            if (pickedHere.removeAll { it.id == a.id }) app.scope.launch { app.media.remove(a) }
                                             armedRemoval = null
                                         }, color = MellowColors.AmberText)
                                     } else {
@@ -213,7 +296,7 @@ fun NoteEditorScreen(targetId: String) {
 private fun NotesAttachmentRow(a: Attachment, onClick: () -> Unit) {
     ListRow(
         title = notesTitle(a),
-        subtitle = notesSubtitle(a),
+        subtitle = notesSubtitle(a).ifBlank { null },
         onClick = onClick,
         trailing = {
             CircleAction(
@@ -228,7 +311,8 @@ private fun NotesAttachmentRow(a: Attachment, onClick: () -> Unit) {
 private fun notesHost(url: String): String =
     url.substringAfter("://", url).substringBefore('/').substringBefore('?').removePrefix("www.")
 
-private fun notesTitle(a: Attachment): String = a.caption.ifBlank { notesHost(a.url).ifBlank { a.url } }
+private fun notesTitle(a: Attachment): String =
+    a.caption.ifBlank { if (MediaLinks.isUploadedPhoto(a)) "Photo" else notesHost(a.url).ifBlank { a.url } }
 
 private fun notesSubtitle(a: Attachment): String {
     val kind = when (a.type) {
@@ -237,6 +321,7 @@ private fun notesSubtitle(a: Attachment): String {
         AttachmentType.VIDEO -> "Video"
         AttachmentType.LINK -> null
     }
+    if (MediaLinks.isUploadedPhoto(a)) return if (a.caption.isBlank()) "" else "Photo"
     return listOfNotNull(kind, notesHost(a.url).ifBlank { null }).joinToString(" · ")
 }
 
@@ -246,5 +331,6 @@ private fun notesCleanUrl(raw: String): String? {
     if (t.isEmpty() || t.any { it.isWhitespace() }) return null
     val withScheme = if ("://" in t) t else "https://$t"
     val host = notesHost(withScheme)
-    return if ('.' in host || host.startsWith("localhost")) withScheme else null
+    // Only web links are kept: the same rule the validator and the sync server apply.
+    return if (('.' in host || host.startsWith("localhost")) && AttachmentRules.isWebLink(withScheme)) withScheme else null
 }
