@@ -85,6 +85,7 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
     install(CORS) {
         allowHost("mellow.olyxit.com", schemes = listOf("https"))
         allowHost("mellow-by-olyxit.web.app", schemes = listOf("https"))
+        allowHost("mellow-by-olyxit.firebaseapp.com", schemes = listOf("https"))
         allowHost("localhost:8080", schemes = listOf("http"))
         allowHost("localhost:5000", schemes = listOf("http"))
         allowMethod(HttpMethod.Get)

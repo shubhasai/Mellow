@@ -200,7 +200,8 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         defaults.copy(
             fastModel = text("fast_model") ?: defaults.fastModel,
             deepModel = text("deep_model") ?: defaults.deepModel,
-            cloudThinking = text("cloud_thinking") ?: defaults.cloudThinking,
+            // Blank is an answer here (the model's own default), so it is not replaced by the fallback.
+            cloudThinking = remote["cloud_thinking"]?.jsonPrimitive?.contentOrNull ?: defaults.cloudThinking,
             iosInputTokenBudget = int("ios_input_token_budget") ?: defaults.iosInputTokenBudget,
             androidInputTokenBudget = int("android_input_token_budget") ?: defaults.androidInputTokenBudget,
             webInputTokenBudget = int("web_input_token_budget") ?: defaults.webInputTokenBudget

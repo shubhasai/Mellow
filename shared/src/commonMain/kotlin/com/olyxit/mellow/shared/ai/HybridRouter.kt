@@ -43,7 +43,7 @@ data class AiConfig(
     val fastModel: String = "gemini-3.5-flash-lite",
     /** The model every cloud turn uses. */
     val deepModel: String = "gemini-4-hydrogen",
-    /** How hard the cloud model thinks: MINIMAL, LOW, MEDIUM or HIGH. Blank leaves the model's default. */
+    /** How hard the cloud model thinks: MINIMAL, LOW, MEDIUM or HIGH. Blank or DEFAULT (anything else) leaves the model's default. */
     val cloudThinking: String = "MEDIUM",
     val iosInputTokenBudget: Int = 2500,
     val androidInputTokenBudget: Int = 2500,

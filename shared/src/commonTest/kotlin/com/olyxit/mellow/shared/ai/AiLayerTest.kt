@@ -479,6 +479,21 @@ class AiLayerTest {
     }
 
     @Test
+    fun milo_blankOrDefaultCloudThinking_leavesItToTheModel() = runTest {
+        val bridge = FakeBridge {
+            InferenceResult("""{"reply":"Here is a plan.","actions":[]}""", InferenceSource.IN_CLOUD)
+        }
+        val milo = Milo(seededStore(), bridge, Platform.WEB, now = { now }, timeZone = UTC)
+        milo.consent = CloudConsent.ALWAYS
+        for (setting in listOf("", "DEFAULT", " low ")) {
+            milo.config = milo.config.copy(cloudThinking = setting)
+            milo.send("Build me a reading plan", deep = true)
+        }
+        // Blank and DEFAULT send no level, so the model uses its own; a real level still goes through.
+        assertEquals(listOf<String?>(null, null, "LOW"), bridge.requests.map { it.thinking })
+    }
+
+    @Test
     fun milo_planBuilder_isGatedPreviewedAndFallsBackOnRateLimit() = runTest {
         val store = seededStore()
         val bridge = FakeBridge { request ->
