@@ -553,7 +553,9 @@ class AiLayerTest {
     fun schemaLimitsTargetRefsToListedAliases() {
         val schema = AiSchema.forAliases(listOf("t1", "t2"))
         val root = kotlinx.serialization.json.Json.parseToJsonElement(schema) as kotlinx.serialization.json.JsonObject
-        assertEquals(listOf("mentions", "actions", "reply"), (root["properties"] as kotlinx.serialization.json.JsonObject).keys.toList())
+        // "mood" (Milo's emotion, optional) comes after "reply" so the tuned order before it is unchanged.
+        assertEquals(listOf("mentions", "actions", "reply", "mood"), (root["properties"] as kotlinx.serialization.json.JsonObject).keys.toList())
+        assertEquals(listOf("mentions", "actions", "reply"), (root["required"] as kotlinx.serialization.json.JsonArray).map { (it as kotlinx.serialization.json.JsonPrimitive).content })
         assertEquals(4, Regex("\"additionalProperties\":false").findAll(schema).count())
         assertTrue(schema.contains("\"ref\":{\"type\":\"string\",\"enum\":[\"t1\",\"t2\",\"n1\""))
         assertTrue(schema.contains("\"parentRef\":{\"type\":\"string\",\"enum\":[\"t1\""))

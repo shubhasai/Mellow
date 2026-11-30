@@ -71,6 +71,7 @@ import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.nav.Route
 import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
+import com.olyxit.mellow.shared.model.MiloEmotion
 import com.olyxit.mellow.voiceAvailable
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.delay
@@ -119,6 +120,7 @@ fun MiloScreen(
     fun run(entry: MiloEntry, allowOnce: Boolean = false) {
         entry.turn = null
         entry.failed = null
+        app.showMood(MiloEmotion.THINKING, forMs = 90_000)
         app.scope.launch {
             try {
                 val draft = entry.revises
@@ -133,9 +135,20 @@ fun MiloScreen(
                     session.entries.firstOrNull { it.turn?.historyId == asked }?.let { it.choice = Resolution.ADDED; it.choicePicked = null }
                 }
                 entry.turn = turn
+                // The model's pick from the fixed set; without one, what the turn itself says.
+                app.showMood(
+                    turn.mood ?: when {
+                        turn.error != null || turn.blocked != null -> MiloEmotion.CONCERNED
+                        turn.pending.isNotEmpty() -> MiloEmotion.CURIOUS
+                        turn.applied.isNotEmpty() -> MiloEmotion.HAPPY
+                        else -> null
+                    }
+                )
             } catch (e: CancellationException) {
+                app.showMood(null)
                 throw e
             } catch (e: Throwable) {
+                app.showMood(MiloEmotion.CONCERNED)
                 entry.failed = "Milo couldn't answer just now. Nothing was changed."
             }
         }
@@ -177,15 +190,18 @@ fun MiloScreen(
     fun toggleVoice() {
         if (listening) {
             stopVoice()
+            app.showMood(null)
             return
         }
         focusManager.clearFocus()
         voiceNote = null
         listening = true
+        app.showMood(MiloEmotion.LISTENING, forMs = 60_000)
         startVoice(
             onPartial = { heard -> input = TextFieldValue(heard, TextRange(heard.length)) },
             onDone = { text, error ->
                 listening = false
+                app.showMood(null)
                 if (!text.isNullOrBlank()) {
                     if (isBusy()) input = TextFieldValue(text, TextRange(text.length)) else send(text)
                 } else {

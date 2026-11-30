@@ -29,7 +29,9 @@ import com.olyxit.mellow.shared.ai.ModelChoice
 import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.model.AccountCharacter
 import com.olyxit.mellow.shared.model.ChatScope
+import com.olyxit.mellow.shared.model.MiloEmotion
 import com.olyxit.mellow.shared.model.CloudConsent
 import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.shared.model.TargetLog
@@ -115,6 +117,34 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             store.setSetting(KEY_MODEL, value.name)
         }
 
+    private var characterState by mutableStateOf(saved(KEY_CHARACTER, AccountCharacter.MAN))
+
+    /** Who stands in the scenes for this account: one of the fixed characters. */
+    var character: AccountCharacter
+        get() = characterState
+        set(value) {
+            characterState = value
+            store.setSetting(KEY_CHARACTER, value.name)
+        }
+
+    /**
+     * An emotion Milo wears for a moment, over the one the day's rules give: picked by a model in
+     * its reply, or set by the app while Milo listens or thinks. Null: the rules decide.
+     */
+    var miloMood by mutableStateOf<MiloEmotion?>(null)
+        private set
+    private var moodJob: Job? = null
+
+    /** Shows [emotion] on Milo for [forMs] (0: until changed); null hands back to the rules. */
+    fun showMood(emotion: MiloEmotion?, forMs: Long = MOOD_MS) {
+        moodJob?.cancel()
+        miloMood = emotion
+        if (emotion != null && forMs > 0) moodJob = scope.launch {
+            delay(forMs)
+            miloMood = null
+        }
+    }
+
     init {
         milo.consent = consentState
         milo.modelChoice = modelChoiceState
@@ -183,12 +213,23 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         date: LocalDate = today(),
         metrics: Map<String, Double> = emptyMap(),
         notes: String = ""
-    ): TargetLog = mutate { addLog(targetId, value, date, now(), metrics, notes) }
+    ): TargetLog = mutate { addLog(targetId, value, date, now(), metrics, notes) }.also { userLoggedAt = now() }
 
     /** Ticks a reminder slot ("08:00") for today. Safe to call twice. */
-    fun logSlot(targetId: String, slot: String, date: LocalDate = today()): TargetLog = mutate { logSlot(targetId, date, slot, now()) }
+    fun logSlot(targetId: String, slot: String, date: LocalDate = today()): TargetLog =
+        mutate { logSlot(targetId, date, slot, now()) }.also { userLoggedAt = now() }
     fun unlogSlot(targetId: String, slot: String, date: LocalDate = today()) = mutate { unlogSlot(targetId, date, slot, now()) }
-    fun saveLog(log: TargetLog) = mutate { upsertLog(log.copy(updatedAt = now())) }
+    fun saveLog(log: TargetLog) = mutate { upsertLog(log.copy(updatedAt = now())) }.also { userLoggedAt = now() }
+
+    /** When the user last logged something by hand here; not set by sync or a health import. */
+    private var userLoggedAt: Instant? = null
+
+    /**
+     * True for a few seconds after the user logs something themself. Milo celebrates a task
+     * getting done only then: numbers that arrive from health data or another device are not
+     * something the user just did.
+     */
+    fun userJustLogged(): Boolean = userLoggedAt?.let { now() - it < USER_LOG_WINDOW } ?: false
     fun deleteLog(id: String) = mutate { deleteLog(id, now()) }
     fun saveTarget(target: Target) = mutate { upsertTarget(target.copy(updatedAt = now())) }
     fun saveTargets(targets: List<Target>) = mutate { upsertTargets(targets.map { it.copy(updatedAt = now()) }) }
@@ -480,6 +521,11 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         private const val KEY_VOICE = "miloVoice"
         private const val KEY_CONSENT = "cloudConsent"
         private const val KEY_MODEL = "modelChoice"
+        private const val KEY_CHARACTER = "accountCharacter"
+        private val USER_LOG_WINDOW = 5.seconds
+
+        /** How long an emotion a reply picked stays on Milo before the day's rules take over. */
+        private const val MOOD_MS = 12_000L
         /** Set by earlier builds on their first open (they seeded the demo plans then). */
         // "onboarded" was the key in the first build of the flow; it marked signed-out, empty
         // installs as finished, so it is no longer read.

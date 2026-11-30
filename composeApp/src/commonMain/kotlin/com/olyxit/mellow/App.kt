@@ -21,6 +21,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import com.olyxit.mellow.shared.model.MiloEmotion
+import com.olyxit.mellow.ui.components.LocalAccountCharacter
+import com.olyxit.mellow.ui.components.LocalMiloEmotion
+import com.olyxit.mellow.ui.home.currentMiloEmotion
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.Lifecycle
 import kotlinx.coroutines.launch
@@ -93,7 +97,14 @@ fun App() {
         }
         val focusManager = LocalFocusManager.current
 
-        CompositionLocalProvider(LocalAppState provides app, LocalNavigator provides nav) {
+        // Before sign-in Milo is simply itself; afterwards it wears the emotion of the moment.
+        val emotion = if (app.onboarding == false) currentMiloEmotion(app) else app.miloMood ?: MiloEmotion.CALM
+        CompositionLocalProvider(
+            LocalAppState provides app,
+            LocalNavigator provides nav,
+            LocalAccountCharacter provides app.character,
+            LocalMiloEmotion provides emotion
+        ) {
             // null until start() has decided, so neither Home nor onboarding flashes first.
             val onboarding = app.onboarding
             PlatformBackHandler(enabled = onboarding == false && (nav.canPop || nav.menuOpen)) {

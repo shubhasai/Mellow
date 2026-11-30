@@ -90,9 +90,12 @@ fun MiloBar(onClick: () -> Unit, modifier: Modifier = Modifier, placeholder: Str
 }
 
 /**
- * Milo's thought, shown beside Milo in the scene. The tail corner points down-left at Milo, or
- * down-right with [tailEnd] (the bubble sits up and to the left of Milo).
+ * Milo's thought, shown beside Milo in the scene, on glass. The tail corner points down-left at
+ * Milo, or down-right with [tailEnd] (the bubble sits up and to the left of Milo).
  * Keep the text to a sentence or two.
+ *
+ * [fill] is the glass: the lighter [MellowColors.Glass] lets the scene show through. With [cloud]
+ * it is a thought cloud ([CloudShape]) with no tail corner; beads join it to Milo instead.
  */
 @Composable
 fun SpeechBubble(
@@ -102,11 +105,18 @@ fun SpeechBubble(
     onPrimary: () -> Unit = {},
     secondary: String? = null,
     onSecondary: () -> Unit = {},
-    tailEnd: Boolean = false
+    tailEnd: Boolean = false,
+    fill: Color = MellowColors.GlassStrong,
+    cloud: Boolean = false
 ) {
-    val shape = if (tailEnd) RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
+    val shape = if (cloud) CloudShape else if (tailEnd) RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 6.dp, bottomStart = 20.dp)
     else RoundedCornerShape(topStart = 20.dp, topEnd = 20.dp, bottomEnd = 20.dp, bottomStart = 6.dp)
-    Column(modifier.widthIn(max = if (LocalWideLayout.current) 260.dp else 200.dp).glass(shape, MellowColors.GlassStrong).padding(horizontal = 14.dp, vertical = 12.dp)) {
+    Column(
+        modifier
+            .widthIn(max = if (LocalWideLayout.current) 260.dp else if (cloud) 228.dp else 200.dp)
+            .glass(shape, fill)
+            .padding(horizontal = if (cloud) 22.dp else 14.dp, vertical = if (cloud) 20.dp else 12.dp)
+    ) {
         Text(text, style = MellowTheme.type.bodySmall)
         if (primary != null || secondary != null) {
             Row(Modifier.padding(top = 2.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -122,6 +132,9 @@ private fun BubbleLink(text: String, color: Color, onClick: () -> Unit) {
     Text(
         text,
         style = MellowTheme.type.bodySmall.copy(color = color, fontWeight = androidx.compose.ui.text.font.FontWeight.Medium),
+        // A link is one line: "Not now" must never break in two.
+        maxLines = 1,
+        softWrap = false,
         modifier = Modifier.clip(PillShape).clickable(role = Role.Button, onClick = onClick).padding(end = 12.dp, top = 4.dp, bottom = 2.dp)
     )
 }

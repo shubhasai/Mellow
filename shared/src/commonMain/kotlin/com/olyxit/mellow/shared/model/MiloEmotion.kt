@@ -11,6 +11,7 @@ package com.olyxit.mellow.shared.model
 enum class MiloEmotion(val hint: String) {
     CALM("nothing needs saying"),
     HAPPY("something went well"),
+    DANCING("the last task of the day was just done"),
     CHEERING("a goal was reached"),
     CURIOUS("asking the user a question"),
     THINKING("working something out"),
@@ -22,7 +23,7 @@ enum class MiloEmotion(val hint: String) {
 
     companion object {
         /** The emotions a model may choose from; the others are states only the app can know. */
-        val FOR_MODEL: List<MiloEmotion> = listOf(CALM, HAPPY, CHEERING, CURIOUS, NUDGING, CONCERNED, SLEEPY)
+        val FOR_MODEL: List<MiloEmotion> = listOf(CALM, HAPPY, DANCING, CHEERING, CURIOUS, NUDGING, CONCERNED, SLEEPY)
 
         /** What a model wrote, as an emotion; null for nothing, or anything outside [FOR_MODEL]. */
         fun fromModel(text: String?): MiloEmotion? {
@@ -53,14 +54,27 @@ object MiloMood {
      *
      * [minutesToNext] is how long until the next task with a time (negative once it has passed),
      * null when nothing open has a time. [openCount] and [doneCount] are today's tasks.
+     * [speaking] is true while Milo has a thought showing: it is never asleep or drowsy then.
      */
-    fun fromDay(hour: Int, minutesToNext: Int?, openCount: Int, doneCount: Int): MiloEmotion = when {
+    fun fromDay(hour: Int, minutesToNext: Int?, openCount: Int, doneCount: Int, speaking: Boolean = false): MiloEmotion = when {
         // Something timed is close or just passed: that outranks the hour.
         minutesToNext != null && minutesToNext < -SOON_MINUTES -> MiloEmotion.CONCERNED
         minutesToNext != null && minutesToNext <= SOON_MINUTES -> MiloEmotion.NUDGING
+        speaking && isNight(hour) -> MiloEmotion.CALM
         hour in ASLEEP_FROM until AWAKE_FROM -> MiloEmotion.ASLEEP
         hour >= SLEEPY_FROM -> MiloEmotion.SLEEPY
         openCount == 0 && doneCount > 0 -> MiloEmotion.HAPPY
         else -> MiloEmotion.CALM
+    }
+
+    /**
+     * What Milo does for a moment when today's counts change from ([openBefore], [doneBefore]) to
+     * ([open], [done]): a dance when the last task of the day is done, a happy bounce when one
+     * more is done, nothing otherwise (a new day, an undo, a new task).
+     */
+    fun onProgress(openBefore: Int, doneBefore: Int, open: Int, done: Int): MiloEmotion? = when {
+        done <= doneBefore -> null
+        open == 0 && openBefore > 0 -> MiloEmotion.DANCING
+        else -> MiloEmotion.HAPPY
     }
 }

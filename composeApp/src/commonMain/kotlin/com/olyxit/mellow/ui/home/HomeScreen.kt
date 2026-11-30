@@ -25,6 +25,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.setValue
@@ -35,6 +36,14 @@ import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.ui.AppState
 import com.olyxit.mellow.ui.LocalAppState
 import com.olyxit.mellow.ui.components.BubbleBesideMilo
+import com.olyxit.mellow.ui.components.BubbleFromMilo
+import com.olyxit.mellow.ui.components.portraitSceneFit
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.unit.Dp
+import androidx.compose.runtime.mutableIntStateOf
+import com.olyxit.mellow.ui.components.rememberBubbleMotion
+import androidx.compose.ui.graphics.TransformOrigin
+import com.olyxit.mellow.ui.components.sceneForNow
 import com.olyxit.mellow.ui.components.CircleAction
 import com.olyxit.mellow.ui.components.CircleStyle
 import com.olyxit.mellow.ui.components.MellowIcons
@@ -57,6 +66,8 @@ import com.olyxit.mellow.ui.components.quietClickable
 import com.olyxit.mellow.ui.dayPartLabel
 import com.olyxit.mellow.ui.milo.miloThought
 import com.olyxit.mellow.ui.nav.LocalNavigator
+import com.olyxit.mellow.shared.model.MiloEmotion
+import com.olyxit.mellow.shared.model.MiloMood
 import com.olyxit.mellow.ui.nav.Route
 import com.olyxit.mellow.ui.theme.MellowTheme
 import com.olyxit.mellow.voiceAvailable
@@ -114,8 +125,13 @@ fun HomeScreen() {
             ) { _, dy -> pull = (pull + dy).coerceIn(0f, pullThreshold * 1.4f) }
         }
     ) {
-        val screenHeight = maxHeight
-        SceneBackground(Scene.HOME)
+        val density = LocalDensity.current
+        val scene = sceneForNow(next?.target, now.hour, app.evaluator)
+        // How tall the cards at the foot are, so the character and Milo stand just above them
+        // and the bubble starts at Milo's head, whatever the screen.
+        var cardsHeight by remember { mutableIntStateOf(0) }
+        val feetAbove = if (cardsHeight == 0) Dp.Unspecified else maxHeight - with(density) { cardsHeight.toDp() } - 8.dp
+        SceneBackground(scene, feetAbove = feetAbove)
         Column(Modifier.fillMaxSize()) {
             SceneTopBar(start = { GlassPill(dayPartLabel(now)) })
             Text(
@@ -133,27 +149,30 @@ fun HomeScreen() {
                     // On a wide window the cards stay a phone-width column on the left.
                     .widthIn(max = 480.dp)
                     .fillMaxWidth()
+                    .onSizeChanged { cardsHeight = it.height }
                     .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Bottom + WindowInsetsSides.Horizontal))
                     .padding(start = 16.dp, end = 16.dp, bottom = 20.dp),
                 verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                if (thought != null) {
-                    // Milo stands low-left in the scene; the bubble sits beside it, well above the card.
-                    Box(Modifier.padding(start = 4.dp)) {
-                        SpeechBubble(
-                            text = thought.text,
-                            primary = thought.actionLabel?.takeIf { thought.action != null || thought.onAction != null },
-                            onPrimary = { thought.onAction?.invoke() ?: thought.action?.let(nav::push) },
-                            secondary = thought.dismissLabel,
-                            onSecondary = { thought.onDismiss?.invoke() ?: run { HomeSession.bubbleDismissed = true } }
-                        )
-                    }
-                    Spacer(Modifier.height(screenHeight * 0.09f))
-                }
                 if (empty) StartHereCard() else if (next != null) NextCard(next)
                 MiloBar(
                     onClick = { nav.push(Route.Milo()) },
                     onMic = if (voiceAvailable()) ({ nav.push(Route.Milo(startVoice = true)) }) else null
+                )
+            }
+        }
+        if (thought != null && cardsHeight > 0) {
+            // Milo's thought grows out of its face: two glass beads from the head, then the bubble.
+            val fit = portraitSceneFit(scene, constraints.maxWidth.toFloat(), constraints.maxHeight.toFloat(), with(density) { feetAbove.toPx() })
+            BubbleFromMilo(key = thought.text, head = fit.miloHead, miloWidth = fit.miloWidth, minTop = 150.dp) {
+                SpeechBubble(
+                    cloud = true,
+                    fill = MellowColors.Glass,
+                    text = thought.text,
+                    primary = thought.actionLabel?.takeIf { thought.action != null || thought.onAction != null },
+                    onPrimary = { thought.onAction?.invoke() ?: thought.action?.let(nav::push) },
+                    secondary = thought.dismissLabel,
+                    onSecondary = { thought.onDismiss?.invoke() ?: run { HomeSession.bubbleDismissed = true } }
                 )
             }
         }
@@ -221,8 +240,9 @@ private fun NextCard(next: TodayItem, fill: Color = MellowColors.Glass) {
 private fun WideHome(model: TodayModel, thought: MiloThought?, now: LocalDateTime, headline: String, empty: Boolean) {
     val nav = LocalNavigator.current
     val next = model.next
+    val scene = sceneForNow(next?.target, now.hour, LocalAppState.current.evaluator)
     WideFrame(
-        scene = Scene.HOME,
+        scene = scene,
         // As tall as the day needs, with the Milo bar right under the list; and no wider
         // than a single list of rows reads well.
         fillHeight = false,
@@ -241,8 +261,11 @@ private fun WideHome(model: TodayModel, thought: MiloThought?, now: LocalDateTim
                 }
             }
             if (thought != null) {
-                BubbleBesideMilo(Scene.HOME, minTop = 150.dp) { tailEnd ->
+                BubbleBesideMilo(scene, minTop = 150.dp) { tailEnd ->
+                    val motion = rememberBubbleMotion(thought.text)
                     SpeechBubble(
+                        modifier = motion.opening(TransformOrigin(if (tailEnd) 1f else 0f, 1.1f)),
+                        fill = MellowColors.Glass,
                         tailEnd = tailEnd,
                         text = thought.text,
                         primary = thought.actionLabel?.takeIf { thought.action != null || thought.onAction != null },
@@ -278,4 +301,51 @@ private fun WideHome(model: TodayModel, thought: MiloThought?, now: LocalDateTim
             )
         }
     }
+}
+
+
+/**
+ * The emotion Milo wears right now. One shown for a moment ([AppState.miloMood]: a model's pick,
+ * or listening and thinking) comes first; otherwise the day's rules decide, from the hour and
+ * the nearest task with a time ([MiloMood.fromDay]).
+ */
+@Composable
+fun currentMiloEmotion(app: AppState): MiloEmotion {
+    val now = rememberNow(app)
+    val clock = hhmm(now)
+    // Milo is awake while its thought is showing on Home.
+    val speaking = miloThought(app)?.takeIf { !HomeSession.bubbleDismissed || it.onAction != null } != null
+    val day = remember(app.revision, now.date, clock, speaking) {
+        val model = buildToday(app.evaluator, now.date, clock)
+        val nowMinutes = now.hour * 60 + now.minute
+        // The nearest timed task still open, ahead or up to two hours behind.
+        val nearest = model.items
+            .filter { !it.done && it.counts }
+            .mapNotNull { item -> item.time?.let(::minutesOfDay)?.let { it - nowMinutes } }
+            .filter { it >= -120 }
+            .minByOrNull { kotlin.math.abs(it) }
+        DayMood(MiloMood.fromDay(now.hour, nearest, model.leftCount, model.doneCount, speaking), model.leftCount, model.doneCount)
+    }
+    // One more done, or the last one: a moment of joy over whatever the day says.
+    val before = remember { mutableStateOf<DayMood?>(null) }
+    LaunchedEffect(day.open, day.done) {
+        val was = before.value
+        before.value = day
+        // Only for what the user just did by hand, never for numbers that synced in.
+        if (was != null && app.userJustLogged()) MiloMood.onProgress(was.open, was.done, day.open, day.done)?.let { joy ->
+            app.showMood(joy, forMs = if (joy == MiloEmotion.DANCING) 15_000 else 6_000)
+        }
+    }
+    return app.miloMood ?: day.emotion
+}
+
+/** What the day's rules say, with the counts they were worked out from. */
+private class DayMood(val emotion: MiloEmotion, val open: Int, val done: Int)
+
+/** "HH:mm" as minutes since midnight, or null when it is not a time. */
+private fun minutesOfDay(hhmm: String): Int? {
+    val parts = hhmm.split(":")
+    val h = parts.getOrNull(0)?.toIntOrNull() ?: return null
+    val m = parts.getOrNull(1)?.toIntOrNull() ?: return null
+    return h * 60 + m
 }

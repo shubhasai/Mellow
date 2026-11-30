@@ -27,6 +27,8 @@ import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import com.olyxit.mellow.ui.components.AnimatedMilo
+import com.olyxit.mellow.ui.components.LocalMiloEmotion
 import com.olyxit.mellow.ui.components.LocalWideLayout
 import com.olyxit.mellow.ui.components.SpeechBubble
 import com.olyxit.mellow.ui.components.WideMetrics
@@ -172,59 +174,8 @@ private fun RoomBackdrop(floorY: Dp) {
     }
 }
 
-/** Milo, full body: the sage pebble with closed smiling eyes, pink cheeks, feet and a shadow. */
+/** Milo, full body and moving, wearing the emotion of the moment (see [AnimatedMilo]). */
 @Composable
 fun MiloFigure(modifier: Modifier = Modifier) {
-    Canvas(modifier) {
-        val u = size.width / MILO_W
-        fun p(x: Float, y: Float) = Offset(x * u, y * u)
-
-        // Shadow on the floor.
-        scale(scaleX = 1f, scaleY = 13f / 92f, pivot = p(100f, 176f)) {
-            drawCircle(
-                Brush.radialGradient(listOf(MellowColors.MiloShadow, Color.Transparent), center = p(100f, 176f), radius = 92f * u),
-                radius = 92f * u,
-                center = p(100f, 176f)
-            )
-        }
-        // Feet.
-        drawOval(MellowColors.MiloFeet, topLeft = p(51f, 161f), size = Size(38f * u, 18f * u))
-        drawOval(MellowColors.MiloFeet, topLeft = p(111f, 161f), size = Size(38f * u, 18f * u))
-        // Body.
-        val body = Path().apply {
-            moveTo(100f * u, 14f * u)
-            cubicTo(148f * u, 14f * u, 180f * u, 50f * u, 180f * u, 100f * u)
-            cubicTo(180f * u, 146f * u, 152f * u, 172f * u, 100f * u, 172f * u)
-            cubicTo(48f * u, 172f * u, 20f * u, 146f * u, 20f * u, 100f * u)
-            cubicTo(20f * u, 50f * u, 52f * u, 14f * u, 100f * u, 14f * u)
-            close()
-        }
-        drawPath(
-            body,
-            Brush.radialGradient(
-                0f to MellowColors.MiloLight,
-                0.45f to MellowColors.MiloBody,
-                1f to MellowColors.MiloShade,
-                center = p(81f, 58f),
-                radius = 127f * u
-            )
-        )
-        // Gloss.
-        rotate(-24f, pivot = p(74f, 52f)) {
-            drawOval(MellowColors.MiloGloss, topLeft = p(48f, 37f), size = Size(52f * u, 30f * u))
-        }
-        // Eyes and smile.
-        val eyes = Path().apply {
-            moveTo(62f * u, 96f * u); quadraticTo(73f * u, 83f * u, 84f * u, 96f * u)
-            moveTo(116f * u, 96f * u); quadraticTo(127f * u, 83f * u, 138f * u, 96f * u)
-        }
-        drawPath(eyes, MellowColors.MiloFeatures, style = Stroke(width = 5f * u, cap = StrokeCap.Round))
-        val smile = Path().apply {
-            moveTo(90f * u, 112f * u); quadraticTo(100f * u, 121f * u, 110f * u, 112f * u)
-        }
-        drawPath(smile, MellowColors.MiloFeatures, style = Stroke(width = 4f * u, cap = StrokeCap.Round))
-        // Cheeks.
-        drawOval(MellowColors.MiloCheek, topLeft = p(42f, 108f), size = Size(24f * u, 16f * u))
-        drawOval(MellowColors.MiloCheek, topLeft = p(134f, 108f), size = Size(24f * u, 16f * u))
-    }
+    AnimatedMilo(LocalMiloEmotion.current, modifier)
 }

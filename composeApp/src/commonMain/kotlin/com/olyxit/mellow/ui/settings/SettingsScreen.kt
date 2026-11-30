@@ -162,7 +162,7 @@ fun SettingsScreen() {
                                 when (val change = changeAccount(app, discardConfirmed)) {
                                     is AccountChange.NeedsDiscardConfirm -> {
                                         discardConfirmed = true
-                                        accountNote = "${plural(change.unsaved, "change")} on this device could not be uploaded " +
+                                        accountNote = "${plural(change.unsaved, "change")} on this device ${if (change.unsaved == 1) "has" else "have"} not been uploaded " +
                                             "and would be lost. Tap again to sign out anyway."
                                     }
                                     AccountChange.SignedOut -> {
@@ -275,6 +275,11 @@ fun SettingsScreen() {
                         },
                         trailing = if (busy == Op.REMINDERS) ({ RowStatus("Scheduling…") }) else null
                     )
+                }
+
+                // ------------------------------------------------------------ Character
+                Group("Your character") {
+                    CharacterPicker(selected = app.character, onSelect = { app.character = it })
                 }
 
                 // ------------------------------------------------------------ Milo
@@ -437,6 +442,7 @@ fun DebugScreen() {
                 GlassIconButton(MellowIcons.Back, "Back", { nav.pop() })
                 Text("Developer tools", style = MellowTheme.type.title)
             }
+            MiloEmotionBench(app)
             DebugHarness(app, Modifier.weight(1f))
         }
     }

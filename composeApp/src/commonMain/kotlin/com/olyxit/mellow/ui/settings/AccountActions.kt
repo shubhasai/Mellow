@@ -46,7 +46,9 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
     val signingOut = app.account?.isGuest == false
     if (signingOut) {
         app.syncNow()
-        val unsaved = app.store.pendingCount + app.store.heldBackHealthCount
+        // Only real changes can be lost. Health readings kept on this device are a copy of what
+        // the health store holds and come back with the next import, so they do not count.
+        val unsaved = app.store.pendingCount
         if (unsaved > 0 && !discardConfirmed) return AccountChange.NeedsDiscardConfirm(unsaved)
     }
     val result = if (signingOut) signOutToGuest() else signInWithGoogle()

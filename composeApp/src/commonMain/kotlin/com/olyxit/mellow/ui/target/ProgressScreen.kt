@@ -2,8 +2,6 @@ package com.olyxit.mellow.ui.target
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -11,10 +9,16 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.shared.engine.ChartBucket
 import com.olyxit.mellow.shared.engine.ChartBuilder
 import com.olyxit.mellow.shared.engine.ChartGranularity
+import com.olyxit.mellow.shared.engine.DayTally
+import com.olyxit.mellow.shared.engine.ProgressGlyph
+import com.olyxit.mellow.shared.engine.ProgressKind
+import com.olyxit.mellow.shared.engine.ProgressShapes
 import com.olyxit.mellow.shared.engine.EvaluationResult
 import com.olyxit.mellow.shared.engine.TargetEvaluator
 import com.olyxit.mellow.shared.model.Aggregation
@@ -38,7 +42,6 @@ import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SheetHeader
 import com.olyxit.mellow.ui.components.TextLink
 import com.olyxit.mellow.ui.components.Well
-import com.olyxit.mellow.ui.components.quietClickable
 import com.olyxit.mellow.ui.components.sceneFor
 import com.olyxit.mellow.ui.countWord
 import com.olyxit.mellow.ui.nav.LocalNavigator
@@ -73,29 +76,26 @@ fun TargetProgressScreen(targetId: String) {
     val headline = progressHeadline(target, buckets, futureFrom, period, today, ev, countsChildren)
     val children = evaluator.childrenOf(targetId).filter { it.status != TargetStatus.ARCHIVED }.sortedBy { it.sortOrder }
 
+    val kind = ProgressShapes.kindOf(target, evaluator)
+    val view = ProgressView(target, kind, period, today, refDate, ev, evaluator, raw)
+    val glyphWeek = ProgressPeriod(ProgressPeriodKind.WEEK, refDate).days()
+
     SceneSheetScaffold(sceneFor(target, evaluator), miloTargetId = targetId) {
         SheetHeader(title = headline, kicker = progressKicker(target, evaluator, "progress"))
-        // On a wide panel the chart sits on the left and the facts and parts on the right.
+        // On a wide panel the picture sits on the left and the facts and parts on the right.
         TwoPane(
             startWeight = 1.15f,
             endWeight = 0.85f,
             start = {
                 ProgressPeriodBar(period, today, onChange = { period = it })
-
-                Well {
-                    ProgressBarChart(
-                        buckets = buckets,
-                        futureFrom = futureFrom,
-                        labelEvery = if (period.kind == ProgressPeriodKind.MONTH) 7 else 1,
-                        description = headline
-                    )
-                }
-                if (countsChildren) {
-                    Text("Each bar counts the parts with something logged that day.", style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted))
-                }
+                ProgressPicture(view)
             },
             end = {
-                ProgressFacts(target, ev, evaluator, buckets, futureFrom, refDate == today)
+                ProgressFacts(
+                    target, ev, evaluator, buckets, futureFrom, refDate == today,
+                    showOverall = !ProgressShapes.hasPace(target),
+                    pictureShowsPeriod = kind != ProgressKind.TICKS
+                )
 
                 if (children.isNotEmpty()) {
                     SectionLabel("Parts")
@@ -105,8 +105,7 @@ fun TargetProgressScreen(targetId: String) {
                             ProgressTargetRow(
                                 title = child.title,
                                 line = progressStateLine(child, childEv),
-                                fraction = progressFraction(child, childEv),
-                                over = childEv.status == PeriodStatus.EXCEEDED,
+                                glyph = ProgressShapes.glyph(evaluator, child, today, glyphWeek, ref = refDate),
                                 onClick = { nav.push(Route.TargetProgress(child.id)) }
                             )
                         }
@@ -132,44 +131,78 @@ fun ProgressOverviewScreen() {
     val rows = tops.map { progressWeekRow(it, evaluator, today) }
     // Quiet rows (nothing due this week) go last; otherwise keep the user's order.
     val ordered = rows.sortedBy { if (it.state == ProgressWeekState.QUIET) 1 else 0 }
+    val week = ProgressPeriod(ProgressPeriodKind.WEEK, today)
+    val weekDays = week.days()
 
     SceneSheetScaffold(sceneFor(null, evaluator)) {
         SheetHeader(
             title = progressWeekHeadline(rows),
             kicker = "Progress",
-            subtitle = ProgressPeriod(ProgressPeriodKind.WEEK, today).label(today)
+            subtitle = week.label(today)
         )
         if (rows.isEmpty()) {
             Text("Once you add a task, how it is going shows up here.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
+        } else {
+            WeekAcrossTasks(ProgressShapes.dayTally(evaluator, tops, weekDays, today), weekDays, today)
         }
         // Two columns of tasks on a wide panel.
         AdaptiveGrid(ordered, minCell = 280.dp, maxColumns = 2, gap = 32.dp) { row ->
             ProgressTargetRow(
                 title = row.target.title,
                 line = row.line,
-                fraction = row.fraction,
-                over = row.over,
+                glyph = ProgressShapes.glyph(evaluator, row.target, today, weekDays),
                 onClick = { nav.push(Route.TargetProgress(row.target.id)) }
             )
         }
     }
 }
 
-/** Name, one plain line, and a thin bar under them. */
+/** The week across every task: per day, what was due and how much of it got done. */
 @Composable
-private fun ProgressTargetRow(title: String, line: String, fraction: Float?, over: Boolean, onClick: () -> Unit) {
-    Column(
-        Modifier.fillMaxWidth().quietClickable(onClick = onClick).padding(vertical = 4.dp),
-        verticalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-        ListRow(
-            title = title,
-            subtitle = line,
-            modifier = Modifier,
-            trailing = { CircleAction(icon = MellowIcons.ChevronRight, style = CircleStyle.Plain, contentDescription = null) }
-        )
-        if (fraction != null) ProgressLine(fraction, Modifier.padding(bottom = 8.dp), over = over)
+private fun WeekAcrossTasks(tally: List<DayTally>, days: List<LocalDate>, today: LocalDate) {
+    val past = tally.filter { it.date <= today }
+    val due = past.sumOf { it.due }
+    val done = past.sumOf { it.done }
+    val extra = past.sumOf { it.extra }
+    val line = when {
+        due == 0 && extra == 0 -> "Nothing was due yet this week."
+        due == 0 -> "Nothing with a set day was due yet. ${countWord(extra)} other ${if (extra == 1) "entry" else "entries"}."
+        else -> "Done so far: $done of $due due" + if (extra > 0) ", and $extra other ${if (extra == 1) "entry" else "entries"}." else "."
     }
+    val description = "This week across tasks. $line " + tally.joinToString("; ") { t ->
+        "${weekdayShort(t.date)}: ${t.done} of ${t.due} done" + if (t.extra > 0) ", ${t.extra} other" else ""
+    }
+    Well {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            Text(line, style = MellowTheme.type.body.copy(color = MellowColors.Label))
+            StackStrip(
+                columns = tally.map { StackColumn(done = it.done, open = (it.due - it.done).coerceAtLeast(0), extra = it.extra, future = it.date > today) },
+                labels = axisLabels(days, days.indexOf(today)),
+                todayIndex = days.indexOf(today),
+                description = description,
+                maxStack = 8
+            )
+            Text(
+                "Filled: done. Ring: due, not done. Light: other entries.",
+                style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
+            )
+        }
+    }
+}
+
+/** Name, one plain line, and a small picture of the target's kind in front. */
+@Composable
+private fun ProgressTargetRow(title: String, line: String, glyph: ProgressGlyph, onClick: () -> Unit) {
+    ListRow(
+        title = title,
+        subtitle = line,
+        modifier = Modifier.semantics(mergeDescendants = true) {
+            contentDescription = "$title. $line. ${glyphDescription(glyph)}"
+        },
+        onClick = onClick,
+        leading = { ProgressGlyphView(glyph) },
+        trailing = { CircleAction(icon = MellowIcons.ChevronRight, style = CircleStyle.Plain, contentDescription = null) }
+    )
 }
 
 @Composable
@@ -179,7 +212,9 @@ private fun ProgressFacts(
     evaluator: TargetEvaluator,
     buckets: List<ChartBucket>,
     futureFrom: Int,
-    isCurrent: Boolean
+    isCurrent: Boolean,
+    showOverall: Boolean = true,
+    pictureShowsPeriod: Boolean = false
 ) {
     val facts = ArrayList<String>()
     val past = buckets.take(futureFrom)
@@ -191,12 +226,14 @@ private fun ProgressFacts(
         val logged = past.filter { it.value != 0.0 }
         if (logged.isNotEmpty()) {
             val total = logged.sumOf { it.value }
-            facts += "${amount(total, target.unit)} in all, about ${(total / logged.size).pretty()} on days with entries"
+            val mean = total / logged.size
+            facts += "${amount(total, target.unit)} in all, about ${(if (mean >= 100) kotlin.math.round(mean) else mean).pretty()} on days with entries"
         }
     }
 
-    // Where the current occurrence stands, for anything that is not judged day by day.
-    if (target.recurrence.type != RecurrenceType.DAILY && ev.status != PeriodStatus.NOT_DUE && ev.targetValue != null) {
+    // Where the current occurrence stands, for anything that is not judged day by day (unless
+    // the picture already says it).
+    if (!pictureShowsPeriod && target.recurrence.type != RecurrenceType.DAILY && ev.status != PeriodStatus.NOT_DUE && ev.targetValue != null) {
         val noun = when (target.recurrence.type) {
             RecurrenceType.WEEKLY -> if (isCurrent) "This week" else "That week"
             RecurrenceType.MONTHLY -> if (isCurrent) "This month" else "That month"
@@ -219,7 +256,7 @@ private fun ProgressFacts(
         facts += "${countWord(ev.currentStreak)} ${progressStreakNoun(target, evaluator)}s in a row"
     }
 
-    val overallTarget = ev.overallTargetValue
+    val overallTarget = ev.overallTargetValue?.takeIf { showOverall }
     if (facts.isEmpty() && overallTarget == null) return
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -273,9 +310,9 @@ private fun progressHeadline(
     if (target.recurrence.type == RecurrenceType.DAILY && judged.isNotEmpty()) {
         val done = judged.count { it.status == PeriodStatus.COMPLETED || it.status == PeriodStatus.ON_TRACK }
         return if (target.trackingMode == TrackingMode.STAY_UNDER) {
-            "Under the limit on $done of ${judged.size} days $phrase"
+            "Under the limit on $done of ${judged.size} ${if (judged.size == 1) "day" else "days"} $phrase"
         } else {
-            "Done $done of ${judged.size} days $phrase"
+            "Done $done of ${judged.size} ${if (judged.size == 1) "day" else "days"} $phrase"
         }
     }
 

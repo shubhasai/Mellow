@@ -5,7 +5,8 @@ import Foundation
   // Swift mirror of the shared `AiResponse` / `AiActionDto` JSON contract, used for guided
   // generation: Apple's on-device model (and cloud Gemini through the same session API) can only
   // produce output of this shape. Property order is generation order, so it matches the prompt:
-  // mentions first, then actions, then the reply. Keep in sync with AiActionDto.kt.
+  // mentions first, then actions, then the reply, then the optional mood. Keep in sync with
+  // AiActionDto.kt.
 
   @available(iOS 26.0, *)
   @Generable
@@ -16,6 +17,10 @@ import Foundation
     var actions: [MiloAction]
     @Guide(description: "One or two short friendly sentences. Only claim what the actions do.")
     var reply: String
+    // How Milo looks saying it: the same fixed list as MiloEmotion.FOR_MODEL in the shared code.
+    // Optional and last, so the order the prompt was tuned for is unchanged.
+    @Guide(.anyOf(["CALM", "HAPPY", "DANCING", "CHEERING", "CURIOUS", "NUDGING", "CONCERNED", "SLEEPY"]))
+    var mood: String?
   }
 
   @available(iOS 26.0, *)
