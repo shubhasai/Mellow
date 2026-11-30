@@ -95,7 +95,9 @@ fun MiloRoom(bubble: String?, sheetTop: Dp) {
         val sceneMiloW = sceneW * SCENE_MILO_WIDTH
         val sceneMiloH = sceneH * SCENE_MILO_HEIGHT
         val wantCenterX = if (bubble != null) width * 0.36f else width / 2
-        val sceneLeft = (wantCenterX - sceneW * SCENE_MILO_CENTER_X).coerceIn(width - sceneW, 0.dp)
+        // The picture is at least as wide as the screen, but when it is sized from the width the
+        // rounding can leave it a hair narrower; the lower bound must never pass zero or coerceIn throws.
+        val sceneLeft = (wantCenterX - sceneW * SCENE_MILO_CENTER_X).coerceIn(minOf(width - sceneW, 0.dp), 0.dp)
         // No gap at the top; below the picture (always under the sheet) the drawn floor carries on.
         val sceneTop = (feetY - sceneH * SCENE_MILO_FEET_Y).coerceAtMost(0.dp)
         // Where Milo ends up, for placing the bubble beside it.
