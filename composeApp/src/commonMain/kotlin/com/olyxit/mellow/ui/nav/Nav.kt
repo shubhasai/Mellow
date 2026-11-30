@@ -45,6 +45,12 @@ sealed interface Route {
     /** Past conversations with Milo kept on this device: one task's, or all of them. */
     data class MiloHistory(val targetId: String? = null) : Route
 
+    /** Ready-made targets to start from (the "Start here" card on an empty Home). */
+    data object Templates : Route
+
+    /** One template's parts, with "Use this template". */
+    data class TemplatePreview(val id: String) : Route
+
     /** Progress across everything (menu: Progress). */
     data object Progress : Route
     data object Settings : Route

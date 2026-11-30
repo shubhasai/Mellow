@@ -36,7 +36,6 @@ import com.olyxit.mellow.shared.ai.Platform
 import com.olyxit.mellow.shared.connect.HealthSync
 import com.olyxit.mellow.shared.engine.ReminderPlanner
 import com.olyxit.mellow.shared.model.CloudConsent
-import com.olyxit.mellow.shared.store.DemoSeedData
 import com.olyxit.mellow.shared.sync.SyncOutcome
 import com.olyxit.mellow.ui.AppState
 import com.olyxit.mellow.ui.settings.AccountChange
@@ -101,10 +100,9 @@ fun DebugHarness(app: AppState, modifier: Modifier = Modifier) {
     }
 
     fun seed() {
-        val data = DemoSeedData.build(app.today(), app.now())
-        app.mutate { replaceAll(data.targets, data.logs) }
+        app.seedDemo()
         pending = emptyList()
-        lines += "Seeded ${data.targets.size} targets and ${data.logs.size} logs."
+        lines += "Seeded ${store.targets().size} targets and ${store.logs().size} logs."
     }
 
     fun show(turn: MiloTurn) {
@@ -237,7 +235,8 @@ fun DebugHarness(app: AppState, modifier: Modifier = Modifier) {
     }
 
     LaunchedEffect(Unit) {
-        if (store.isEmpty()) seed() else lines += "Loaded ${store.targets().size} targets from local storage."
+        // Nothing is seeded on its own any more: a new install starts empty, with onboarding.
+        lines += if (store.isEmpty()) "The store is empty. Use Reset demo data to add the demo plans." else "Loaded ${store.targets().size} targets from local storage."
         lines += "Bridge: ${describeBridgeStatus()}"
         app.account = currentAccount()
         lines += "Account: ${describeAccount(app.account)}."
@@ -323,6 +322,8 @@ fun DebugHarness(app: AppState, modifier: Modifier = Modifier) {
                 }
             }) { Text("Show today") }
             OutlinedButton(onClick = { seed() }) { Text("Reset demo data") }
+            // Clears the onboarded flag and shows the first-run flow; no data is touched.
+            OutlinedButton(onClick = { app.showOnboardingAgain() }) { Text("Show onboarding again") }
         }
         SelectionContainer(modifier = Modifier.weight(1f).fillMaxWidth()) {
             LazyColumn(state = listState) {

@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 object MellowIcons {
     val Menu = strokeIcon("Menu", "M4 7h16M4 12h16M4 17h16")
     val Back = strokeIcon("Back", "M19 12H5M12 19l-7-7 7-7")
+    val Forward = strokeIcon("Forward", "M5 12h14M12 5l7 7-7 7")
     val Close = strokeIcon("Close", "M18 6 6 18M6 6l12 12")
     val Plus = strokeIcon("Plus", "M12 5v14M5 12h14")
     val Minus = strokeIcon("Minus", "M5 12h14")

@@ -33,6 +33,7 @@ import com.olyxit.mellow.shared.connect.HealthSync
 import com.olyxit.mellow.shared.engine.ReminderPlanner
 import com.olyxit.mellow.shared.model.CloudConsent
 import com.olyxit.mellow.shared.sync.SyncOutcome
+import com.olyxit.mellow.ui.AppState
 import com.olyxit.mellow.ui.LocalAppState
 import com.olyxit.mellow.ui.MiloVoice
 import com.olyxit.mellow.ui.components.GlassIconButton
@@ -63,6 +64,30 @@ fun CloudConsent.label(): String = when (this) {
     CloudConsent.ASK -> "Ask each time"
     CloudConsent.ALWAYS -> "Always allow"
     CloudConsent.NEVER -> "Never, on-device only"
+}
+
+/** The sentence under each choice, the same in Milo's settings and in onboarding. */
+fun MiloVoice.description(): String = when (this) {
+    MiloVoice.ONLY_WHEN_ASKED -> "Milo stays quiet on Home until you ask"
+    MiloVoice.A_LITTLE -> "One thought at a time, beside Milo on Home"
+    MiloVoice.MORE -> "Milo also speaks up after a log and as the week goes on"
+}
+
+fun CloudConsent.description(): String = when (this) {
+    CloudConsent.ASK -> "Milo answers on this device. Cloud features like Plan Builder ask first"
+    CloudConsent.ALWAYS -> "Milo tries this device first and uses the cloud when it needs to"
+    CloudConsent.NEVER -> "Nothing leaves this device. Plan Builder is switched off"
+}
+
+/**
+ * Plans the next 7 days of reminders and hands them to this device (asking for permission the
+ * first time). Returns the platform's one-line summary. Settings and onboarding both use it.
+ */
+suspend fun scheduleRemindersOnDevice(app: AppState): String {
+    val now = app.nowLocal()
+    val nowTime = now.hour.toString().padStart(2, '0') + ":" + now.minute.toString().padStart(2, '0')
+    val planned = ReminderPlanner.plan(app.evaluator, now.date, nowTime, days = 7)
+    return scheduleReminders(planned)
 }
 
 @Composable
@@ -224,10 +249,7 @@ fun SettingsScreen() {
                         enabled = busy == null || busy == Op.REMINDERS,
                         onClick = {
                             run(Op.REMINDERS, { remindersNote = it }) {
-                                val now = app.nowLocal()
-                                val nowTime = now.hour.toString().padStart(2, '0') + ":" + now.minute.toString().padStart(2, '0')
-                                val planned = ReminderPlanner.plan(app.evaluator, now.date, nowTime, days = 7)
-                                remindersNote = scheduleReminders(planned)
+                                remindersNote = scheduleRemindersOnDevice(app)
                             }
                         },
                         trailing = if (busy == Op.REMINDERS) ({ RowStatus("Scheduling…") }) else null
@@ -297,19 +319,19 @@ fun MiloSettingsScreen() {
                     if (split) SectionLabel("Speaking")
                     ChoiceRow(
                         title = MiloVoice.ONLY_WHEN_ASKED.label(),
-                        description = "Milo stays quiet on Home until you ask",
+                        description = MiloVoice.ONLY_WHEN_ASKED.description(),
                         selected = app.miloVoice == MiloVoice.ONLY_WHEN_ASKED,
                         onSelect = { app.miloVoice = MiloVoice.ONLY_WHEN_ASKED }
                     )
                     ChoiceRow(
                         title = MiloVoice.A_LITTLE.label(),
-                        description = "One thought at a time, beside Milo on Home",
+                        description = MiloVoice.A_LITTLE.description(),
                         selected = app.miloVoice == MiloVoice.A_LITTLE,
                         onSelect = { app.miloVoice = MiloVoice.A_LITTLE }
                     )
                     ChoiceRow(
                         title = MiloVoice.MORE.label(),
-                        description = "Milo also speaks up after a log and as the week goes on",
+                        description = MiloVoice.MORE.description(),
                         selected = app.miloVoice == MiloVoice.MORE,
                         onSelect = { app.miloVoice = MiloVoice.MORE }
                     )
@@ -320,19 +342,19 @@ fun MiloSettingsScreen() {
                     SectionLabel("Cloud")
                     ChoiceRow(
                         title = CloudConsent.ASK.label(),
-                        description = "Milo answers on this device. Cloud features like Plan Builder ask first",
+                        description = CloudConsent.ASK.description(),
                         selected = app.consent == CloudConsent.ASK,
                         onSelect = { app.consent = CloudConsent.ASK }
                     )
                     ChoiceRow(
                         title = CloudConsent.ALWAYS.label(),
-                        description = "Milo tries this device first and uses the cloud when it needs to",
+                        description = CloudConsent.ALWAYS.description(),
                         selected = app.consent == CloudConsent.ALWAYS,
                         onSelect = { app.consent = CloudConsent.ALWAYS }
                     )
                     ChoiceRow(
                         title = CloudConsent.NEVER.label(),
-                        description = "Nothing leaves this device. Plan Builder is switched off",
+                        description = CloudConsent.NEVER.description(),
                         selected = app.consent == CloudConsent.NEVER,
                         onSelect = { app.consent = CloudConsent.NEVER }
                     )

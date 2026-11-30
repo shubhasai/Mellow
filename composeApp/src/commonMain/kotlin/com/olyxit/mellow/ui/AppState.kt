@@ -28,6 +28,7 @@ import com.olyxit.mellow.shared.store.ChatOutcome
 import com.olyxit.mellow.shared.store.ChatRecord
 import com.olyxit.mellow.shared.store.DemoSeedData
 import com.olyxit.mellow.shared.store.LocalStore
+import com.olyxit.mellow.shared.store.Template
 import com.olyxit.mellow.shared.store.UndoBatch
 import com.olyxit.mellow.shared.sync.SyncClient
 import com.olyxit.mellow.shared.sync.SyncOutcome
@@ -216,18 +217,54 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
 
     suspend fun syncNow(): SyncOutcome = sync.sync().also { revision++ }
 
+    /** Replaces everything on this device with the demo plans (Settings and Developer tools). */
     fun seedDemo() {
         val data = DemoSeedData.build(today(), now())
         mutate { replaceAll(data.targets, data.logs) }
     }
 
+    /** Saves a template's targets after the user's own and returns the new root's id. */
+    fun useTemplate(template: Template): String {
+        val built = template.build(today(), now())
+        val root = built.first()
+        val after = (store.targets().filter { it.parentId == null }.maxOfOrNull { it.sortOrder } ?: -1) + 1
+        saveTargets(listOf(root.copy(sortOrder = after)) + built.drop(1))
+        return root.id
+    }
+
+    // ---------------------------------------------------------------- onboarding
+
+    /**
+     * Whether the first-run flow is showing instead of the app: null until [start] has decided
+     * (show nothing yet), then true or false.
+     */
+    var onboarding by mutableStateOf<Boolean?>(null)
+        private set
+
+    /** The flow is finished (or skipped): remember it on this device and show the app. */
+    fun finishOnboarding() {
+        store.setSetting(KEY_ONBOARDED, DONE)
+        onboarding = false
+    }
+
+    /** Developer tools: shows the flow again without touching any data. */
+    fun showOnboardingAgain() {
+        store.setSetting(KEY_ONBOARDED, "")
+        onboarding = true
+    }
+
     /** Called once when the app opens. */
     suspend fun start() {
-        // The example plans are for the very first open only. An empty store later on (after
-        // signing out, say) is left empty.
-        if (store.setting(KEY_FIRST_RUN) == null) {
-            if (store.isEmpty()) seedDemo()
-            store.setSetting(KEY_FIRST_RUN, "done")
+        // The first-run flow is for a new install: nothing stored yet and never finished. A device
+        // that already has data (or opened an earlier build, which set [KEY_FIRST_RUN]) is an
+        // existing install and skips it. An empty store later on (after signing out, say) does
+        // not bring it back, because the flag stays set.
+        val onboarded = store.setting(KEY_ONBOARDED) == DONE
+        if (!onboarded && (!store.isEmpty() || store.setting(KEY_FIRST_RUN) != null)) {
+            store.setSetting(KEY_ONBOARDED, DONE)
+            onboarding = false
+        } else {
+            onboarding = !onboarded
         }
         runCatching { account = currentAccount() }
         runCatching { fetchRemoteAiConfig()?.let { milo.config = it } }
@@ -237,7 +274,10 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         private const val KEY_VOICE = "miloVoice"
         private const val KEY_CONSENT = "cloudConsent"
         private const val KEY_MODEL = "modelChoice"
+        /** Set by earlier builds on their first open (they seeded the demo plans then). */
         private const val KEY_FIRST_RUN = "firstRun"
+        private const val KEY_ONBOARDED = "onboarded"
+        private const val DONE = "done"
 
         fun create(scope: CoroutineScope): AppState {
             val store = LocalStore(createSnapshotStorage())

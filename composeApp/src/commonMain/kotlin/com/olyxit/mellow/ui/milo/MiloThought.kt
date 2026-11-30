@@ -32,6 +32,11 @@ fun miloThought(app: AppState): MiloThought? {
     val voice = app.miloVoice
     if (voice == MiloVoice.ONLY_WHEN_ASKED) return null
 
+    // Nothing here yet: a welcome, pointing at the "Start here" card and the Milo bar.
+    if (app.targets.isEmpty()) {
+        return MiloThought("Welcome in. Pick something ready-made, or just tell me what you want to keep up.")
+    }
+
     val ev = app.evaluator
     val now = app.nowLocal()
     val today = now.date

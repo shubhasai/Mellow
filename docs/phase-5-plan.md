@@ -126,4 +126,5 @@ Voice (`startVoice` / `stopVoice`), cloud consent prompt, offline and blocked st
   memory until there is a small key-value store per platform.
 - Photos in notes are links only; there is no picker or upload.
 - Light theme only.
-- First launch still seeds the demo data when the store is empty.
+- First launch shows the onboarding flow and an empty Home; the demo plans are only a reset away
+  in Settings or Developer tools.

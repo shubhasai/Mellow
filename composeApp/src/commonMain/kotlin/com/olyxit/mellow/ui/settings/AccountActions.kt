@@ -22,7 +22,8 @@ sealed interface AccountChange {
 
     /**
      * Signed in. [sameUser] means the guest was upgraded in place and keeps its data;
-     * otherwise a sync with the existing account has already been tried.
+     * otherwise a sync with the existing account has already been tried (unless the caller
+     * asked to run it itself, see [changeAccount]).
      */
     data class SignedIn(val account: Account?, val sameUser: Boolean) : AccountChange
 
@@ -36,8 +37,11 @@ sealed interface AccountChange {
  * the account being left. If changes remain after that, nothing happens until the caller asks
  * again with [discardConfirmed] set. After a successful sign-out the local store is cleared so
  * the old account's data cannot end up in the next user's account.
+ *
+ * Signing in to an existing account syncs straight away unless [syncAfterSignIn] is false, for a
+ * caller that runs that sync itself to show its progress (onboarding's "Bringing your things back").
  */
-suspend fun changeAccount(app: AppState, discardConfirmed: Boolean): AccountChange {
+suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSignIn: Boolean = true): AccountChange {
     val before = app.account?.uid
     val signingOut = app.account?.isGuest == false
     if (signingOut) {
@@ -56,6 +60,6 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean): AccountChan
     val sameUser = result.account?.uid == before
     // An existing account has data on the server: bring it here straight away. A failure is
     // not fatal, the next sync picks it up.
-    if (!sameUser && result.account != null) runCatching { app.syncNow() }
+    if (syncAfterSignIn && !sameUser && result.account != null) runCatching { app.syncNow() }
     return AccountChange.SignedIn(result.account, sameUser)
 }

@@ -131,6 +131,8 @@ actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error
     onDone(null, "Voice input is not available on the web yet.")
 actual fun stopVoice() {}
 actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on the web yet.")
+actual fun remindersAvailable(): Boolean = false
+
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on the web yet."
 
 // The live server allows localhost:8080, so local runs share data with the phones. Open the page

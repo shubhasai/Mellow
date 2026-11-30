@@ -103,6 +103,10 @@ fun SceneTopBar(modifier: Modifier = Modifier, onBack: (() -> Unit)? = null, sho
  * [content] scrolls. [bottomBar] stays pinned under it (a primary button, a row of links).
  * The floating Milo sits bottom right and opens Milo scoped to [miloTargetId]; hide it with
  * [showMilo] on screens that have their own Milo bar or a full-width button where it would sit.
+ *
+ * [background] replaces the scene photo (onboarding draws its own room); it fills the screen on
+ * phones and the whole window on wide layouts. [dismissible] false turns off pulling the sheet
+ * down to go Home.
  */
 @Composable
 fun SceneSheetScaffold(
@@ -118,10 +122,17 @@ fun SceneSheetScaffold(
     showMilo: Boolean = true,
     miloTargetId: String? = null,
     scroll: Boolean = true,
+    background: (@Composable () -> Unit)? = null,
+    dismissible: Boolean = true,
+    /** Phones: the sheet always reaches [sheetTop], with [bottomBar] at its foot. */
+    sheetFills: Boolean = false,
+    /** Wide windows: the panel is never wider than this. */
+    panelMaxWidth: Dp = WideMetrics.PanelMaxWidth,
     bottomBar: (@Composable ColumnScope.() -> Unit)? = null,
     content: @Composable ColumnScope.() -> Unit
 ) {
     val nav = LocalNavigator.current
+    val canDismiss by rememberUpdatedState(dismissible)
     val scope = rememberCoroutineScope()
     val focusManager = LocalFocusManager.current
     val back by rememberUpdatedState(onBack)
@@ -134,7 +145,7 @@ fun SceneSheetScaffold(
     fun release() {
         // Swiping a sheet away closes the whole stack and lands on Home. Going back one
         // screen is the back button's job.
-        if (drag > dismissAfter && back != null) {
+        if (drag > dismissAfter && back != null && canDismiss) {
             // Leave the sheet where the finger let go: it slides the rest of the way down.
             nav.home()
             return
@@ -153,7 +164,7 @@ fun SceneSheetScaffold(
 
             // The content is at its top and the finger keeps going down: move the sheet.
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (back == null || !touching || source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
+                if (back == null || !canDismiss || !touching || source != NestedScrollSource.UserInput || available.y <= 0f) return Offset.Zero
                 drag += available.y
                 return Offset(0f, available.y)
             }
@@ -177,7 +188,9 @@ fun SceneSheetScaffold(
             onMilo = if (showMilo) ({ nav.push(Route.Milo(targetId = miloTargetId)) }) else null,
             // Like the phone sheet, the panel is as tall as its content needs, up to the full
             // height, and scrolls inside past that.
-            fillHeight = false
+            fillHeight = false,
+            panelMaxWidth = panelMaxWidth,
+            background = background
         ) {
             Column(
                 modifier = Modifier
@@ -202,10 +215,10 @@ fun SceneSheetScaffold(
         return
     }
 
-    val handleDrag = rememberDraggableState { delta -> if (back != null) drag = (drag + delta).coerceAtLeast(0f) }
+    val handleDrag = rememberDraggableState { delta -> if (back != null && canDismiss) drag = (drag + delta).coerceAtLeast(0f) }
 
     Box(modifier.fillMaxSize()) {
-        SceneBackground(scene, zoom = 1.28f, shiftY = (-190).dp)
+        if (background != null) background() else SceneBackground(scene, zoom = 1.28f, shiftY = (-190).dp)
         // Back lives in the sheet's own corner, within reach; only the menu stays up here.
         SceneTopBar(onBack = null, showMenu = showMenu, start = topStart)
         // The sheet is as tall as its content needs: at least about half the screen, at most
@@ -226,7 +239,7 @@ fun SceneSheetScaffold(
                 exit = if (nav.lastMove == NavMove.CLOSE) slideOutVertically(tween(280, easing = FastOutLinearInEasing)) { it } else ExitTransition.None
             )
         }
-        val minSheet = minOf(maxHeight, maxOf(320.dp, maxHeight * 0.52f))
+        val minSheet = if (sheetFills) maxHeight else minOf(maxHeight, maxOf(320.dp, maxHeight * 0.52f))
         // Milo rides on the top edge of the sheet, so it never covers a row or a button.
         Column(
             modifier = Modifier.fillMaxWidth().offset { IntOffset(0, drag.roundToInt()) }.then(sheetMotion),
@@ -285,7 +298,7 @@ fun SceneSheetScaffold(
             }
             Column(
                 modifier = Modifier
-                    .weight(1f, fill = !scroll)
+                    .weight(1f, fill = !scroll || sheetFills)
                     .fillMaxWidth()
                     .then(if (scroll) Modifier.verticalScroll(rememberScrollState()) else Modifier)
                     .padding(start = 24.dp, end = 24.dp, top = 2.dp, bottom = 16.dp),
@@ -323,13 +336,15 @@ fun WideFrame(
     fillHeight: Boolean = true,
     /** The panel is [WideMetrics.panelWidth] wide, but never wider than this. */
     panelMaxWidth: Dp = WideMetrics.PanelMaxWidth,
+    /** Drawn instead of the scene photo, across the whole window. */
+    background: (@Composable () -> Unit)? = null,
     sceneContent: @Composable BoxScope.() -> Unit = {},
     panel: @Composable ColumnScope.() -> Unit
 ) {
     val nav = LocalNavigator.current
     BoxWithConstraints(modifier.fillMaxSize()) {
         val panelWidth = minOf(WideMetrics.panelWidth(maxWidth), panelMaxWidth)
-        SceneBackground(scene)
+        if (background != null) background() else SceneBackground(scene)
         sceneContent()
         Column(
             modifier = Modifier

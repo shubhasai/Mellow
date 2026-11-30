@@ -180,6 +180,8 @@ actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error
     onDone(null, "Voice input is not available on Android yet.")
 actual fun stopVoice() {}
 actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on Android yet.")
+actual fun remindersAvailable(): Boolean = false
+
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on Android yet."
 
 actual fun syncBaseUrl(): String = PRODUCTION_SYNC_URL

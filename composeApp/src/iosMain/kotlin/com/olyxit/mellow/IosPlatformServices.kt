@@ -212,6 +212,8 @@ actual suspend fun readHealth(days: Int): HealthRead {
     }.getOrElse { HealthRead(emptyList(), "Could not read the HealthKit reply: ${it.message}") }
 }
 
+actual fun remindersAvailable(): Boolean = IosServices.native != null
+
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
     val native = IosServices.native ?: return "Swift bridge not registered"
     val json = buildJsonArray {

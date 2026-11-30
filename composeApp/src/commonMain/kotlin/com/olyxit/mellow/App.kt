@@ -47,6 +47,9 @@ import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.nav.Navigator
 import com.olyxit.mellow.ui.nav.PlatformBackHandler
 import com.olyxit.mellow.ui.nav.Route
+import com.olyxit.mellow.ui.onboarding.OnboardingFlow
+import com.olyxit.mellow.ui.templates.TemplatePreviewScreen
+import com.olyxit.mellow.ui.templates.TemplatesScreen
 import com.olyxit.mellow.ui.settings.DebugScreen
 import com.olyxit.mellow.ui.settings.MiloSettingsScreen
 import com.olyxit.mellow.ui.settings.SettingsScreen
@@ -72,7 +75,9 @@ fun App() {
         val focusManager = LocalFocusManager.current
 
         CompositionLocalProvider(LocalAppState provides app, LocalNavigator provides nav) {
-            PlatformBackHandler(enabled = nav.canPop || nav.menuOpen) {
+            // null until start() has decided, so neither Home nor onboarding flashes first.
+            val onboarding = app.onboarding
+            PlatformBackHandler(enabled = onboarding == false && (nav.canPop || nav.menuOpen)) {
                 if (nav.menuOpen) nav.menuOpen = false else nav.pop()
             }
             // Phones get one column; wide windows (web, tablets) the two-column layout.
@@ -88,21 +93,32 @@ fun App() {
                     if (maxWidth < WideMetrics.Breakpoint) {
                         // Phones, and narrow windows: one phone-width column.
                         Box(Modifier.widthIn(max = 480.dp).fillMaxSize().align(Alignment.TopCenter).clipToBounds().background(MellowColors.Cream)) {
-                            RouteHost(nav.current)
-                            MenuOverlay(open = nav.menuOpen, onDismiss = { nav.menuOpen = false })
+                            Screens(onboarding, nav)
                         }
                     } else {
                         // Wide windows (web, tablets in landscape): the scene in column A on the
                         // left, every screen's content in the glass panel of column B (WideMetrics).
                         CompositionLocalProvider(LocalWideLayout provides true) {
                             Box(Modifier.fillMaxSize().background(MellowColors.Cream)) {
-                                RouteHost(nav.current)
-                                MenuOverlay(open = nav.menuOpen, onDismiss = { nav.menuOpen = false })
+                                Screens(onboarding, nav)
                             }
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+/** The first-run flow while it is needed, otherwise the app's screens and the menu. */
+@Composable
+private fun Screens(onboarding: Boolean?, nav: Navigator) {
+    when (onboarding) {
+        null -> Unit
+        true -> OnboardingFlow()
+        false -> {
+            RouteHost(nav.current)
+            MenuOverlay(open = nav.menuOpen, onDismiss = { nav.menuOpen = false })
         }
     }
 }
@@ -137,6 +153,8 @@ private fun RouteContent(route: Route) {
         is Route.EditTarget -> EditTargetScreen(route.id)
         is Route.Milo -> MiloScreen(route.targetId, route.prefill, route.deep, route.startVoice)
         is Route.MiloHistory -> MiloHistoryScreen(route.targetId)
+        Route.Templates -> TemplatesScreen()
+        is Route.TemplatePreview -> TemplatePreviewScreen(route.id)
         Route.Progress -> ProgressOverviewScreen()
         Route.Settings -> SettingsScreen()
         Route.MiloSettings -> MiloSettingsScreen()

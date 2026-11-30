@@ -56,6 +56,26 @@ object MellowColors {
     val GlassBorder = Color(0x8CFFFFFF)
     val Handle = Color(0x331C1917)
     val Scrim = Color(0x591C1917)
+
+    // Milo's room: the drawn scene before sign-in, where only Milo appears (see MiloRoom).
+    val RoomWallTop = Color(0xFFF1E4CF)
+    val RoomWallBottom = Color(0xFFEDDCC3)
+    val RoomFloorTop = Color(0xFFDDBD94)
+    val RoomFloorBottom = Color(0xFFD2AD81)
+    /** The shaft of window light across the wall. */
+    val RoomSunlight = Color(0xBFFFF4D6)
+    /** The thin light line where the wall meets the floor. */
+    val RoomSkirting = Color(0x59FFFFFF)
+
+    // Milo, drawn full-body.
+    val MiloLight = Color(0xFFA9C2AE)
+    val MiloBody = Color(0xFF7F9E88)
+    val MiloShade = Color(0xFF5B7865)
+    val MiloFeet = Color(0xFF587461)
+    val MiloFeatures = Color(0xFF2F4437)
+    val MiloCheek = Color(0xD9E7A9A0)
+    val MiloGloss = Color(0x33FFFFFF)
+    val MiloShadow = Color(0x574A341E)
 }
 
 /** The type scale as drawn in the mocks (not Material's). */

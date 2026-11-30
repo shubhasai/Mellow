@@ -44,6 +44,9 @@ expect fun stopVoice()
 /** Reads the last [days] days from the platform health store (asks for permission the first time). */
 expect suspend fun readHealth(days: Int): HealthRead
 
+/** Whether [scheduleReminders] can schedule anything on this platform. */
+expect fun remindersAvailable(): Boolean
+
 /** Replaces this device's pending local notifications with [reminders]; returns a one-line summary. */
 expect suspend fun scheduleReminders(reminders: List<PlannedReminder>): String
 
