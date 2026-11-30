@@ -142,7 +142,23 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? = try {
 
 private fun jsVoiceAvailable(): Boolean =
     js("typeof (window.SpeechRecognition || window.webkitSpeechRecognition) === 'function'")
-private fun jsNotificationsAvailable(): Boolean = js("'Notification' in window")
+// Phone browsers (Chrome on Android) only show notifications from a service worker, which this
+// app does not have, so they count as having none.
+private fun jsNotificationsAvailable(): Boolean =
+    js("'Notification' in window && !/Android|iPhone|iPad|iPod|Mobile/i.test(navigator.userAgent)")
+private fun jsNotificationPermission(): String = js("('Notification' in window) ? Notification.permission : 'unsupported'")
+// Older Safari only has the callback form; newer browsers call the callback and resolve the
+// promise, so the answer is passed on once.
+private fun jsRequestNotifications(onResult: (Boolean) -> Unit): Unit = js(
+    """(function () {
+        var answered = false;
+        var done = function (p) { if (!answered) { answered = true; onResult(p === 'granted'); } };
+        try {
+            var r = Notification.requestPermission(done);
+            if (r && typeof r.then === 'function') r.then(done, function () { done('denied'); });
+        } catch (e) { done('denied'); }
+    })()"""
+)
 private fun jsStartVoice(onPartial: (String) -> Unit, onDone: (String?, String?) -> Unit): Unit = js(
     """(window.mellowWebPlatform = window.mellowWebPlatform || import(/* webpackIgnore: true */ new URL('webPlatform.mjs', document.baseURI).href))
         .then(function (m) { m.startVoice(onPartial, onDone); })
@@ -185,6 +201,18 @@ actual fun remindersAvailable(): Boolean = runCatching { jsNotificationsAvailabl
 private fun jsNotificationsGranted(): Boolean = js("typeof Notification !== 'undefined' && Notification.permission === 'granted'")
 
 actual suspend fun askForNotifications(): Boolean = remindersAvailable() && runCatching { jsNotificationsGranted() }.getOrDefault(false)
+
+actual fun notificationsNeedATap(): Boolean =
+    remindersAvailable() && runCatching { jsNotificationPermission() == "default" }.getOrDefault(false)
+
+actual fun askForNotificationsFromTap(onResult: (Boolean) -> Unit) {
+    if (!remindersAvailable()) return onResult(false)
+    try {
+        jsRequestNotifications(onResult)
+    } catch (e: Throwable) {
+        onResult(false)
+    }
+}
 
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
     if (!remindersAvailable()) return "Notifications are not supported in this browser."

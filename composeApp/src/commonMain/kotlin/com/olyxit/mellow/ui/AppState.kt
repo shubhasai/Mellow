@@ -225,6 +225,18 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             return store.heldBackHealthCount
         }
 
+    /**
+     * Whether Milo has offered, on this device, to turn on reminders where the system only asks
+     * from a tap (a browser). Kept on the device: each browser has its own permission.
+     */
+    var remindersOffered by mutableStateOf(store.setting(KEY_REMINDERS_OFFERED) == ON)
+        private set
+
+    fun markRemindersOffered() {
+        store.setSetting(KEY_REMINDERS_OFFERED, ON)
+        remindersOffered = true
+    }
+
     val timeZone: TimeZone get() = TimeZone.currentSystemDefault()
     fun now(): Instant = Clock.System.now()
     fun nowLocal(): LocalDateTime = now().toLocalDateTime(timeZone)
@@ -596,6 +608,7 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
 
     companion object {
         private const val KEY_HEALTH_UPLOAD_ASKED = "healthUploadAsked"
+        private const val KEY_REMINDERS_OFFERED = "remindersOffered"
         private const val KEY_AUTO_SYNC = "autoSync"
         private const val KEY_LAST_SYNC = "lastSyncedAt"
         private const val KEY_HEALTH_UPLOAD = "healthUpload"

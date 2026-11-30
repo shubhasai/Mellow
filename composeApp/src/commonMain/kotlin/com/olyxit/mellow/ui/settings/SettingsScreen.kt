@@ -40,6 +40,7 @@ import com.olyxit.mellow.askForNotifications
 import com.olyxit.mellow.healthAvailable
 import com.olyxit.mellow.readHealth
 import com.olyxit.mellow.remindersAvailable
+import com.olyxit.mellow.notificationsNeedATap
 import com.olyxit.mellow.scheduleReminders
 import com.olyxit.mellow.shared.MellowInfo
 import com.olyxit.mellow.ui.health.ago
@@ -126,7 +127,8 @@ suspend fun askForMissingAccess(app: AppState, reminders: Boolean = true) {
     // Let the screen settle (the sheet sliding to Home) before a system screen covers it.
     delay(700)
     if (healthAvailable()) runCatching { readHealth(1) }
-    if (reminders && remindersAvailable()) {
+    // A browser only asks from a tap: there Milo offers it on Home instead (see miloThought).
+    if (reminders && remindersAvailable() && !notificationsNeedATap()) {
         // Asked for even with no tasks yet (planning nothing would never show the prompt).
         runCatching { askForNotifications() }
         runCatching { scheduleRemindersOnDevice(app) }

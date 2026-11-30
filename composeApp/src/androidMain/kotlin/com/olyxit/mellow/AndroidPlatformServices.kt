@@ -212,6 +212,11 @@ actual suspend fun askForNotifications(): Boolean {
     return context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false
 }
 
+// Android asks by itself after sign-in ([askForNotifications]); there is nothing to tap for.
+actual fun notificationsNeedATap(): Boolean = false
+
+actual fun askForNotificationsFromTap(onResult: (Boolean) -> Unit) = onResult(false)
+
 /** Local notifications from AlarmManager (see [AndroidReminders]). */
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String =
     AndroidReminders.schedule(AndroidServices.appContext, reminders)

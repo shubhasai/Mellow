@@ -1,5 +1,9 @@
 package com.olyxit.mellow.ui.milo
 
+import com.olyxit.mellow.askForNotificationsFromTap
+import com.olyxit.mellow.notificationsNeedATap
+import com.olyxit.mellow.ui.settings.scheduleRemindersOnDevice
+import kotlinx.coroutines.launch
 import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.PeriodStatus
 import com.olyxit.mellow.shared.model.TrackingMode
@@ -53,6 +57,26 @@ fun miloThought(app: AppState): MiloThought? {
             dismissLabel = "Keep them here",
             onAction = { app.healthUpload = true },
             onDismiss = { app.healthUpload = false }
+        )
+    }
+
+    // Asked once per browser: browsers only show the notification prompt after a tap, so the
+    // sign-in flow cannot ask by itself as the phones do. Only once there is something to remind.
+    if (!app.remindersOffered && app.account != null && notificationsNeedATap() &&
+        app.targets.any { it.isLive() && it.reminderTimes.isNotEmpty() }
+    ) {
+        return MiloThought(
+            text = "Want me to remind you here when something's due? Reminders show while Mellow is open in this browser.",
+            actionLabel = "Turn on reminders",
+            dismissLabel = "Not now",
+            onAction = {
+                app.markRemindersOffered()
+                // Straight from the tap, so the browser shows its prompt.
+                askForNotificationsFromTap { allowed ->
+                    if (allowed) app.scope.launch { runCatching { scheduleRemindersOnDevice(app) } }
+                }
+            },
+            onDismiss = { app.markRemindersOffered() }
         )
     }
 

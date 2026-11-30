@@ -255,6 +255,11 @@ actual fun remindersAvailable(): Boolean = IosServices.native != null
 
 // The Swift scheduler asks for permission on every call (iOS shows the prompt only once) and
 // says so when it is refused. An empty plan clears pending reminders; the caller plans them again.
+// iOS asks by itself after sign-in ([askForNotifications]); there is nothing to tap for.
+actual fun notificationsNeedATap(): Boolean = false
+
+actual fun askForNotificationsFromTap(onResult: (Boolean) -> Unit) = onResult(false)
+
 actual suspend fun askForNotifications(): Boolean =
     remindersAvailable() && !scheduleReminders(emptyList()).startsWith("Notifications are not allowed")
 

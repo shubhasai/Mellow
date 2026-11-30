@@ -67,6 +67,19 @@ expect fun remindersAvailable(): Boolean
  */
 expect suspend fun askForNotifications(): Boolean
 
+/**
+ * True where notifications could be turned on but the system only shows its prompt in answer to
+ * a tap (browsers), and nobody has answered it yet. Always false on the phones, which ask by
+ * themselves after sign-in ([askForNotifications]).
+ */
+expect fun notificationsNeedATap(): Boolean
+
+/**
+ * Shows the notification prompt. Call it straight from a tap handler, not from a coroutine, so
+ * the browser counts it as the user's own action. [onResult] says whether they are now allowed.
+ */
+expect fun askForNotificationsFromTap(onResult: (Boolean) -> Unit)
+
 /** Replaces this device's pending local notifications with [reminders]; returns a one-line summary. */
 expect suspend fun scheduleReminders(reminders: List<PlannedReminder>): String
 
