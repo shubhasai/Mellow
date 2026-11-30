@@ -117,14 +117,21 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             store.setSetting(KEY_MODEL, value.name)
         }
 
-    private var characterState by mutableStateOf(saved(KEY_CHARACTER, AccountCharacter.MAN))
-
-    /** Who stands in the scenes for this account: one of the fixed characters. */
+    /**
+     * Who stands in the scenes for this account: one of the fixed characters. The choice belongs
+     * to the account and syncs with it, so every device signed in shows the same person.
+     */
     var character: AccountCharacter
-        get() = characterState
+        get() {
+            revision // a sync can bring another device's choice
+            val name = store.accountSetting(KEY_CHARACTER) ?: store.setting(KEY_CHARACTER)
+            return AccountCharacter.entries.firstOrNull { it.name == name } ?: AccountCharacter.MAN
+        }
         set(value) {
-            characterState = value
-            store.setSetting(KEY_CHARACTER, value.name)
+            store.setAccountSetting(KEY_CHARACTER, value.name, now())
+            // Earlier builds kept the choice on the device only; that copy is no longer needed.
+            if (store.setting(KEY_CHARACTER) != null) store.setSetting(KEY_CHARACTER, "")
+            revision++
         }
 
     /**
@@ -509,6 +516,12 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     suspend fun start() {
         // The first-run flow is for a new install: nothing stored yet and never finished. A device
         // that already has data is an existing install and skips it. Signing out resets the flag, so the flow shows again.
+        // A character chosen on an earlier build lived in this device's settings only: move it
+        // to the account so it syncs. A choice already on the account wins.
+        store.setting(KEY_CHARACTER)?.takeIf { it.isNotBlank() }?.let { local ->
+            if (store.accountSetting(KEY_CHARACTER) == null) store.setAccountSetting(KEY_CHARACTER, local, now())
+            store.setSetting(KEY_CHARACTER, "")
+        }
         val onboarded = store.setting(KEY_ONBOARDED) == DONE
         // Only a flag that was never written counts as "existing install"; one that was reset
         // (sign-out, or the Debug screen) shows the flow again, also after a restart.

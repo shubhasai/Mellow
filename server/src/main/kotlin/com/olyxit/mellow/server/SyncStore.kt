@@ -1,5 +1,6 @@
 package com.olyxit.mellow.server
 
+import com.olyxit.mellow.shared.model.AccountSetting
 import com.olyxit.mellow.shared.model.DeviceRegistration
 import com.olyxit.mellow.shared.model.SyncRequest
 import com.olyxit.mellow.shared.model.SyncResponse
@@ -78,10 +79,12 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
         }
         request.targets.forEach { offer(TARGET, it.id, it.updatedAt.toEpochMilliseconds(), it.isDeleted, json.encodeToString(Target.serializer(), it)) }
         request.logs.forEach { offer(LOG, it.id, it.updatedAt.toEpochMilliseconds(), it.isDeleted, json.encodeToString(TargetLog.serializer(), it)) }
+        request.settings.forEach { offer(SETTING, it.key, it.updatedAt.toEpochMilliseconds(), false, json.encodeToString(AccountSetting.serializer(), it)) }
         setSeq(seq)
 
         val targets = ArrayList<Target>()
         val logs = ArrayList<TargetLog>()
+        val settings = ArrayList<AccountSetting>()
         connection.prepareStatement("SELECT kind, id, server_seq, json FROM rows WHERE user_id = ? ORDER BY server_seq").use { query ->
             query.setString(1, userId)
             query.executeQuery().use { rows ->
@@ -90,12 +93,15 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
                     val key = "$kind:${rows.getString(2)}"
                     val isNew = rows.getLong(3) > request.cursor && key !in accepted
                     if (!isNew && key !in conflicts) continue
-                    if (kind == TARGET) targets += json.decodeFromString(Target.serializer(), rows.getString(4))
-                    else logs += json.decodeFromString(TargetLog.serializer(), rows.getString(4))
+                    when (kind) {
+                        TARGET -> targets += json.decodeFromString(Target.serializer(), rows.getString(4))
+                        LOG -> logs += json.decodeFromString(TargetLog.serializer(), rows.getString(4))
+                        SETTING -> settings += json.decodeFromString(AccountSetting.serializer(), rows.getString(4))
+                    }
                 }
             }
         }
-        SyncResponse(cursor = seq, targets = targets, logs = logs)
+        SyncResponse(cursor = seq, targets = targets, logs = logs, settings = settings)
     }
 
     @Synchronized
@@ -134,8 +140,10 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
             query.setString(1, userId)
             query.executeQuery().use { rows ->
                 while (rows.next()) {
-                    if (rows.getString(1) == TARGET) targets += json.decodeFromString(Target.serializer(), rows.getString(2))
-                    else logs += json.decodeFromString(TargetLog.serializer(), rows.getString(2))
+                    when (rows.getString(1)) {
+                        TARGET -> targets += json.decodeFromString(Target.serializer(), rows.getString(2))
+                        LOG -> logs += json.decodeFromString(TargetLog.serializer(), rows.getString(2))
+                    }
                 }
             }
         }
@@ -207,5 +215,6 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
     private companion object {
         const val TARGET = "target"
         const val LOG = "log"
+        const val SETTING = "setting"
     }
 }

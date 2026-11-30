@@ -89,7 +89,7 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
         post("/sync") {
             val userId = call.userId() ?: return@post
             val request = call.receive<SyncRequest>()
-            if (request.targets.size + request.logs.size > MAX_ROWS_PER_REQUEST) {
+            if (request.targets.size + request.logs.size + request.settings.size > MAX_ROWS_PER_REQUEST) {
                 call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("Send at most $MAX_ROWS_PER_REQUEST rows per sync."))
                 return@post
             }

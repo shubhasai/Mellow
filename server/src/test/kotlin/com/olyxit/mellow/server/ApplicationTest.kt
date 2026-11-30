@@ -1,6 +1,7 @@
 package com.olyxit.mellow.server
 
 import com.olyxit.mellow.shared.engine.PlannedReminder
+import com.olyxit.mellow.shared.model.AccountSetting
 import com.olyxit.mellow.shared.model.DeviceRegistration
 import com.olyxit.mellow.shared.model.SyncRequest
 import com.olyxit.mellow.shared.model.SyncResponse
@@ -73,6 +74,23 @@ class ApplicationTest {
             client.post("/sync") { bearerAuth("forged"); contentType(ContentType.Application.Json); setBody(body) }.status
         )
         assertEquals(HttpStatusCode.Unauthorized, client.post("/devices") { contentType(ContentType.Application.Json); setBody("{}") }.status)
+    }
+
+    @Test
+    fun accountSettingsSyncBetweenDevicesAndTheNewestWins() = server {
+        val choice = AccountSetting("accountCharacter", "OLDER_MAN", t0)
+        val phone = client.sync("alice", SyncRequest("phone", cursor = 0, settings = listOf(choice)))
+        assertTrue(phone.settings.isEmpty())
+
+        val laptop = client.sync("alice", SyncRequest("laptop", cursor = 0))
+        assertEquals(listOf("OLDER_MAN"), laptop.settings.map { it.value })
+
+        // A newer choice replaces it; an older one is refused and the newer one is sent back.
+        client.sync("alice", SyncRequest("laptop", cursor = laptop.cursor, settings = listOf(choice.copy(value = "GIRL", updatedAt = t0 + 5.minutes))))
+        val stale = client.sync("alice", SyncRequest("phone", cursor = phone.cursor, settings = listOf(choice.copy(value = "BOY", updatedAt = t0 + 1.minutes))))
+        assertEquals(listOf("GIRL"), stale.settings.map { it.value })
+
+        assertTrue(client.sync("bob", SyncRequest("bob-phone", cursor = 0)).settings.isEmpty())
     }
 
     @Test

@@ -5,6 +5,7 @@ import com.olyxit.mellow.shared.ai.LogRange
 import com.olyxit.mellow.shared.ai.LookBackKind
 import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.model.AccountSetting
 import com.olyxit.mellow.shared.model.LogIds
 import com.olyxit.mellow.shared.model.SyncRequest
 import com.olyxit.mellow.shared.model.SyncResponse
@@ -49,7 +50,10 @@ data class StoreSnapshot(
      * This device's preferences (cloud consent, model choice, how much Milo speaks, whether the
      * first run happened). Local only; never sent to the server, and kept across sign-out.
      */
-    val localSettings: Map<String, String> = emptyMap()
+    val localSettings: Map<String, String> = emptyMap(),
+    /** Preferences that belong to the account and sync with it (the chosen character). */
+    val accountSettings: List<AccountSetting> = emptyList(),
+    val pendingSettingKeys: Set<String> = emptySet()
 )
 
 /** What became of a turn's changes or proposal. */
@@ -140,6 +144,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private val undoJournal = ArrayList<UndoBatch>()
     private val chatHistory = ArrayList<ChatRecord>()
     private val localSettings = LinkedHashMap<String, String>()
+    private val accountSettings = LinkedHashMap<String, AccountSetting>()
+    private val pendingSettingKeys = LinkedHashSet<String>()
     private var cachedEvaluator: TargetEvaluator? = null
 
     init {
@@ -158,6 +164,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
                 undoJournal += snapshot.undoJournal
                 chatHistory += snapshot.chatHistory
                 localSettings += snapshot.localSettings
+                snapshot.accountSettings.forEach { accountSettings[it.key] = it }
+                pendingSettingKeys += snapshot.pendingSettingKeys
             }
         }
     }
@@ -420,6 +428,16 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     /** A preference kept on this device only; null when it was never set. */
     fun setting(key: String): String? = localSettings[key]
 
+    /** A preference that belongs to the account and follows it to other devices; null when never set. */
+    fun accountSetting(key: String): String? = accountSettings[key]?.value
+
+    fun setAccountSetting(key: String, value: String, now: Instant) {
+        if (accountSettings[key]?.value == value) return
+        accountSettings[key] = AccountSetting(key, value, now)
+        pendingSettingKeys += key
+        changed()
+    }
+
     fun setSetting(key: String, value: String) {
         if (localSettings[key] != value) {
             localSettings[key] = value
@@ -430,7 +448,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private fun isHeldBack(logId: String): Boolean = !syncHealthData && logs[logId]?.externalId != null
 
     /** How many rows the next sync will upload. */
-    val pendingCount: Int get() = pendingTargetIds.size + pendingLogIds.count { !isHeldBack(it) }
+    val pendingCount: Int get() = pendingTargetIds.size + pendingLogIds.count { !isHeldBack(it) } + pendingSettingKeys.size
 
     /** Health readings waiting on this device because health upload is off. */
     val heldBackHealthCount: Int get() = pendingLogIds.count { isHeldBack(it) }
@@ -444,6 +462,9 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         logs.clear()
         pendingTargetIds.clear()
         pendingLogIds.clear()
+        // Account preferences leave with the account; the next sign-in brings its own.
+        accountSettings.clear()
+        pendingSettingKeys.clear()
         cursor = 0
         undoJournal.clear()
         // The conversations belonged to the account that is leaving this device.
@@ -466,6 +487,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
             cursor = 0
             pendingTargetIds += targets.keys
             pendingLogIds += logs.keys
+            pendingSettingKeys += accountSettings.keys
         }
         changed()
         return switched
@@ -476,7 +498,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         deviceId = deviceId,
         cursor = cursor,
         targets = pendingTargetIds.mapNotNull { targets[it] },
-        logs = pendingLogIds.filterNot(::isHeldBack).mapNotNull { logs[it] }
+        logs = pendingLogIds.filterNot(::isHeldBack).mapNotNull { logs[it] },
+        settings = pendingSettingKeys.mapNotNull { accountSettings[it] }
     )
 
     /**
@@ -494,6 +517,11 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
             val local = logs[remote.id]
             if (local == null || remote.updatedAt >= local.updatedAt) logs[remote.id] = remote
         }
+        sent.settings.forEach { if (accountSettings[it.key]?.updatedAt == it.updatedAt) pendingSettingKeys -= it.key }
+        response.settings.forEach { remote ->
+            val local = accountSettings[remote.key]
+            if (local == null || remote.updatedAt >= local.updatedAt) accountSettings[remote.key] = remote
+        }
         cursor = response.cursor
         changed()
     }
@@ -509,7 +537,9 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         syncHealthData = syncHealthData,
         undoJournal = undoJournal.toList(),
         chatHistory = chatHistory.toList(),
-        localSettings = localSettings.toMap()
+        localSettings = localSettings.toMap(),
+        accountSettings = accountSettings.values.toList(),
+        pendingSettingKeys = pendingSettingKeys.toSet()
     )
 
     companion object {
