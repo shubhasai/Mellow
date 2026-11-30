@@ -96,7 +96,12 @@ data class ChatRecord(
     val focusTargetId: String? = null,
     /** For a "show my logs" answer: which logs, and the lines shown. */
     val logRange: LogRange? = null,
-    val logs: List<LogLine> = emptyList()
+    val logs: List<LogLine> = emptyList(),
+    /** A question Milo asked because something was not clear, and the options it offered. */
+    val asked: String? = null,
+    val askedOptions: List<String> = emptyList(),
+    /** The option picked; null with outcome DISMISSED for "none of these". */
+    val picked: String? = null
 )
 
 @Serializable
@@ -225,6 +230,14 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         metrics: Map<String, Double> = emptyMap(),
         notes: String = ""
     ): TargetLog {
+        // A plain tick on something with set times (doses at 8:00, 14:00, 20:00) belongs to the
+        // earliest time still open that day, so the times and the total always agree.
+        if (value == 1.0 && metrics.isEmpty()) {
+            nextOpenSlot(targetId, localDate)?.let { slot ->
+                val ticked = logSlot(targetId, localDate, slot, now)
+                return if (notes.isEmpty()) ticked else ticked.copy(notes = notes, updatedAt = now).also { upsertLog(it) }
+            }
+        }
         val log = TargetLog(
             id = LogIds.random(),
             targetId = targetId,
@@ -237,6 +250,14 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         )
         upsertLog(log)
         return log
+    }
+
+    /** The earliest reminder time of [targetId] with no tick on [localDate], or null (also when it has no times). */
+    fun nextOpenSlot(targetId: String, localDate: LocalDate): String? {
+        val times = targets[targetId]?.reminderTimes.orEmpty()
+        if (times.isEmpty()) return null
+        val done = logs.values.filter { !it.isDeleted && it.targetId == targetId && it.localDate == localDate }.mapNotNull { it.slot }.toSet()
+        return times.sorted().firstOrNull { it !in done }
     }
 
     /** Ticks a reminder slot. Idempotent: the same (target, day, slot) always maps to one log. */
@@ -351,6 +372,14 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         val index = chatHistory.indexOfFirst { it.id == id }
         if (index < 0 || chatHistory[index].outcome == outcome) return
         chatHistory[index] = chatHistory[index].copy(outcome = outcome)
+        changed()
+    }
+
+    /** Notes the answer to a question Milo asked: the option picked, or null for none. */
+    fun setChatChoice(id: String, picked: String?) {
+        val index = chatHistory.indexOfFirst { it.id == id }
+        if (index < 0) return
+        chatHistory[index] = chatHistory[index].copy(picked = picked, outcome = if (picked != null) ChatOutcome.ADDED else ChatOutcome.DISMISSED)
         changed()
     }
 

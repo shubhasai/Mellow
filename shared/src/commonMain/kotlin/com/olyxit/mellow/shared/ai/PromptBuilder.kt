@@ -1,5 +1,6 @@
 package com.olyxit.mellow.shared.ai
 
+import com.olyxit.mellow.shared.connect.HealthMeasures
 import com.olyxit.mellow.shared.engine.EvaluationResult
 import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.TargetEvaluator
@@ -31,7 +32,9 @@ data class PromptRequest(
      * Set for a review question ("how am I doing?"): what the insight engine found, most useful
      * first. The model is told to answer from these and nothing else.
      */
-    val findings: List<Finding> = emptyList()
+    val findings: List<Finding> = emptyList(),
+    /** This device can read health data, so Milo may connect a task to it. */
+    val healthAvailable: Boolean = false
 )
 
 data class BuiltPrompt(
@@ -87,6 +90,16 @@ object PromptBuilder {
         - Example: with "groceries | Groceries | ..." and "ibuprofen | Ibuprofen | CHECKLIST | slots 09:00,21:00 | ..." listed, "spent 20 at the supermarket and took my 9am ibuprofen" gives {"mentions":["spent 20 at the supermarket","took 9am ibuprofen"],"actions":[{"type":"ADD_LOG","ref":"groceries","value":20},{"type":"ADD_LOG","ref":"ibuprofen","slot":"09:00"}],"reply":"Logged both."}
         - Example: with "bench_press | Bench Press | ..." listed, "did 8 reps of bench at 60 kg" gives {"mentions":["8 reps of bench at 60 kg"],"actions":[{"type":"ADD_LOG","ref":"bench_press","value":1,"metrics":[{"key":"weight_kg","value":60},{"key":"reps","value":8}]}],"reply":"Logged that set."}
     """.trimIndent()
+
+    /**
+     * The one rule line that lets Milo connect a task to health data, added only where health can
+     * be read. Built from [HealthMeasures] so a new measure needs no prompt change.
+     */
+    internal val HEALTH_RULE: String = run {
+        val sources = HealthMeasures.all.map { it.source.name }
+        val list = sources.dropLast(1).joinToString(", ") + " or " + sources.last()
+        "- If the phone can count it, set draft dataSource: $list. \"10,000 steps a day\" is REACH_TARGET 10000 DAILY, HEALTH_STEPS."
+    }
 
     private val DEEP_INSTRUCTIONS = """
         You are building a complete plan. Return it as CREATE_TARGET actions forming a tree: the root first, parents before children, every draft with its own ref (n1, n2, ...) and children pointing at their parent with parentRef.
@@ -163,6 +176,7 @@ object PromptBuilder {
 
         val sb = StringBuilder()
         sb.append(INSTRUCTIONS).append('\n')
+        if (request.healthAvailable) sb.append(HEALTH_RULE).append('\n')
         if (request.draft.isNotEmpty()) {
             sb.append(REVISE_INSTRUCTIONS).append('\n')
         } else if (request.deep) {

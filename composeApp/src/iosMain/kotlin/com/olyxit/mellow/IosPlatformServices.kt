@@ -9,6 +9,7 @@ import com.olyxit.mellow.shared.ai.InferenceRequest
 import com.olyxit.mellow.shared.ai.InferenceResult
 import com.olyxit.mellow.shared.ai.InferenceSource
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthProvider
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.connect.HealthSample
 import com.olyxit.mellow.shared.engine.PlannedReminder
@@ -74,6 +75,9 @@ interface IosNativeServices {
      * `hour` is absent for daily values.
      */
     fun readHealth(days: Int, onDone: (String?) -> Unit)
+
+    /** Whether HealthKit can be used on this device (`HKHealthStore.isHealthDataAvailable()`). Asks for nothing. */
+    fun healthAvailable(): Boolean
 
     /**
      * Replaces the pending local notifications. [json] is a list of
@@ -211,6 +215,10 @@ actual suspend fun readHealth(days: Int): HealthRead {
         HealthRead(samples, root["message"]?.jsonPrimitive?.contentOrNull)
     }.getOrElse { HealthRead(emptyList(), "Could not read the HealthKit reply: ${it.message}") }
 }
+
+actual fun healthAvailable(): Boolean = IosServices.native?.healthAvailable() == true
+
+actual fun healthProvider(): HealthProvider? = HealthProvider.APPLE_HEALTH
 
 actual fun remindersAvailable(): Boolean = IosServices.native != null
 

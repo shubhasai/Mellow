@@ -77,7 +77,11 @@ data class MiloTurn(
     /** Says where a locally made reply came from, shown under it. */
     val localNote: String? = null,
     /** The prompt was shortened to fit the model, for the Debug screen. */
-    val trimmed: Boolean = false
+    val trimmed: Boolean = false,
+    /** Actions whose target was not clear: the user picks one option, or none. */
+    val choices: List<Choice> = emptyList(),
+    /** This turn answered the open question of the earlier exchange with this history id. */
+    val answersChoiceOf: String? = null
 )
 
 /** A look-back worked out before any model is involved. */
@@ -106,11 +110,18 @@ class Milo(
     var consent: CloudConsent = CloudConsent.ASK
     var online: Boolean = true
 
+    /** Set by the app: this device can read health data, so Milo may connect tasks to it. */
+    var healthAvailable: Boolean = false
+
     /** The user's override of which model answers; AUTO leaves it to [HybridRouter]. */
     var modelChoice: ModelChoice = ModelChoice.AUTO
 
     private val executor = ActionExecutor(store)
     private val histories = HashMap<String, ArrayDeque<ChatTurn>>()
+
+    /** The question still waiting in each thread, so a typed answer ("the antibiotic") settles it. */
+    private class OpenChoice(val historyId: String, val choices: List<Choice>)
+    private val openChoices = HashMap<String, OpenChoice>()
 
     private fun today(at: Instant): LocalDate = at.toLocalDateTime(timeZone).date
 
@@ -144,6 +155,11 @@ class Milo(
             ArrayDeque(store.chatHistory(historyKey).takeLast(2).map { ChatTurn(it.message, it.reply) })
         }
 
+        // A typed answer to the question still open in this thread: pick that option, nothing else.
+        if (!deep && revising.isEmpty()) {
+            answerChoice(message, historyKey, history, at)?.let { return it }
+        }
+
         // Looking back (a review, its follow-ups, the logs) rests on numbers worked out here.
         val lookBack = if (deep || revising.isNotEmpty()) null else lookBackFor(message, scope, targetId, evaluator, today, historyKey, at)
         // A small on-device model rewrites findings into something vaguer or simply wrong, so only
@@ -162,7 +178,7 @@ class Milo(
             .values.filter { !it.isDeleted }
         val prompt = PromptBuilder.build(
             evaluator,
-            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep, draftTargets, findings)
+            PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep, draftTargets, findings, healthAvailable)
         )
 
         // Constrain references to the aliases this prompt actually lists.
@@ -200,7 +216,7 @@ class Milo(
         }
 
         val parsed = AiResponseParser.parse(result.text)
-        val ctx = ExecContext(today, at, prompt.targetAliases, prompt.logAliases, targetId.takeIf { scope == ChatScope.TARGET_SCOPED }, timeZone)
+        val ctx = ExecContext(today, at, prompt.targetAliases, prompt.logAliases, targetId.takeIf { scope == ChatScope.TARGET_SCOPED }, timeZone, healthAvailable, message)
         val planned = executor.plan(parsed.response.actions, ctx, draftTargets)
         // A change to a draft comes back as the whole revised draft, ready to confirm in one go.
         val plan = if (revising.isNotEmpty() && planned.pending.isNotEmpty()) {
@@ -211,13 +227,15 @@ class Milo(
         val batch = executor.apply(plan.auto, at)
 
         // Never let the model claim a change that the executor refused.
-        val nothingAccepted = plan.auto.isEmpty() && plan.pending.isEmpty() && plan.rejected.isNotEmpty()
+        val nothingAccepted = plan.auto.isEmpty() && plan.pending.isEmpty() && plan.rejected.isNotEmpty() && plan.choices.isEmpty()
         // A cloud review that quotes nothing from the findings was not written from them: set it aside.
         val titles = findings.mapNotNull { f -> f.targetId?.let { evaluator.target(it)?.title } }
         val setAside = lookBack != null && plan.auto.isEmpty() && plan.pending.isEmpty() &&
             !ReviewGuard.grounded(parsed.response.reply, findings, titles)
         val reply = when {
             nothingAccepted -> plan.rejected.map { it.reason }.distinct().joinToString(" ") + " Nothing was changed."
+            // Something was not clear: the reply is the question, never the model's claim it was done.
+            plan.choices.isNotEmpty() -> questionText(plan.choices)
             setAside -> composeReview(findings)
             else -> parsed.response.reply.ifBlank { if (plan.auto.isNotEmpty()) "Done." else "I didn't catch anything to change." }
         }
@@ -234,14 +252,17 @@ class Milo(
             changes = plan.auto.map { it.summary },
             undoBatchId = batch?.id,
             proposed = plan.pending.map { it.summary },
-            outcome = if (plan.pending.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE,
+            outcome = if (plan.pending.isNotEmpty() || plan.choices.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE,
             model = if (setAside) SET_ASIDE_LABEL else badge.label.dropWhile { !it.isLetter() },
             deep = deep,
             findings = findings,
             lookBack = lookBack?.kind,
-            focusTargetId = lookBack?.focusTargetId
+            focusTargetId = lookBack?.focusTargetId,
+            asked = plan.choices.takeIf { it.isNotEmpty() }?.let(::questionText),
+            askedOptions = plan.choices.flatMap { c -> c.options.map { it.title } }
         )
         store.recordChat(record)
+        if (plan.choices.isNotEmpty()) openChoices[historyKey] = OpenChoice(record.id, plan.choices) else openChoices.remove(historyKey)
 
         return MiloTurn(
             reply = reply,
@@ -259,8 +280,60 @@ class Milo(
             answeredLocally = setAside,
             lookBack = lookBack?.kind,
             localNote = if (setAside) SET_ASIDE_NOTE else null,
-            trimmed = prompt.trimmed
+            trimmed = prompt.trimmed,
+            choices = plan.choices
         )
+    }
+
+    private fun questionText(choices: List<Choice>): String = choices.joinToString(" ") { c ->
+        c.question + if (c.more > 0) " Or say the name of another one." else ""
+    }
+
+    /**
+     * Settles the question still open in [historyKey] when the message names exactly one of its
+     * options. Anything else lets the question lapse and the message is handled as usual.
+     */
+    private fun answerChoice(message: String, historyKey: String, history: ArrayDeque<ChatTurn>, at: Instant): MiloTurn? {
+        val open = openChoices.remove(historyKey) ?: return null
+        val record = store.chatHistory(historyKey).lastOrNull()?.takeIf { it.id == open.historyId && it.outcome == ChatOutcome.PROPOSED } ?: return null
+        val hits = open.choices.flatMap { it.options }.filter { PromptBuilder.namedIn(message, it.title.substringBefore(" (in ")) }
+        val option = hits.singleOrNull() ?: return null
+        val batch = executor.apply(listOf(option.action), at)
+        recordChoice(record.id, option.title)
+        val reply = "Done: ${option.action.summary}."
+        history.addLast(ChatTurn(message, reply))
+        while (history.size > 2) history.removeFirst()
+        val kept = ChatRecord(
+            id = LogIds.random(), thread = historyKey, at = at, message = message, reply = reply,
+            changes = listOf(option.action.summary), undoBatchId = batch?.id
+        )
+        store.recordChat(kept)
+        return MiloTurn(
+            reply = reply, applied = listOf(option.action), undoBatchId = batch?.id,
+            historyId = kept.id, answersChoiceOf = record.id
+        )
+    }
+
+    /**
+     * Applies the option the user tapped on a choice card, as one undoable batch, and notes the
+     * pick in the history of the exchange that asked ([historyId]).
+     */
+    fun choose(historyId: String?, option: ChoiceOption): UndoBatch? {
+        val batch = executor.apply(listOf(option.action), now())
+        if (historyId != null) recordChoice(historyId, option.title)
+        return batch
+    }
+
+    /** "None of these": nothing changes, and the history says so. */
+    fun dismissChoice(historyId: String?) {
+        if (historyId == null) return
+        openChoices.entries.removeAll { it.value.historyId == historyId }
+        store.setChatChoice(historyId, picked = null)
+    }
+
+    private fun recordChoice(historyId: String, picked: String) {
+        openChoices.entries.removeAll { it.value.historyId == historyId }
+        store.setChatChoice(historyId, picked)
     }
 
     /**
@@ -455,7 +528,10 @@ class Milo(
     }
 
     /** Forgets the conversation context kept in memory; call after the stored history is cleared. */
-    fun forgetConversations() = histories.clear()
+    fun forgetConversations() {
+        histories.clear()
+        openChoices.clear()
+    }
 
     /** Applies previewed or confirmed actions from an earlier [MiloTurn.pending]. */
     fun confirm(pending: List<PlannedAction>): UndoBatch? = executor.apply(pending, now())

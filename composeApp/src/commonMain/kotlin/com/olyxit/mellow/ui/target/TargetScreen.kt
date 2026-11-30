@@ -13,7 +13,6 @@ import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.shared.engine.EvaluationResult
 import com.olyxit.mellow.shared.engine.FAR_FUTURE
 import com.olyxit.mellow.shared.engine.TargetEvaluator
-import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.PeriodStatus
 import com.olyxit.mellow.shared.model.TargetLog
 import com.olyxit.mellow.shared.model.Target
@@ -42,6 +41,7 @@ import com.olyxit.mellow.ui.components.quietClickable
 import com.olyxit.mellow.ui.components.sceneFor
 import com.olyxit.mellow.ui.nav.LocalNavigator
 import com.olyxit.mellow.ui.nav.Route
+import com.olyxit.mellow.ui.health.HealthSourceNote
 import com.olyxit.mellow.ui.relativeDay
 import com.olyxit.mellow.ui.target.TargetCopy.LeafKind
 import com.olyxit.mellow.ui.target.TargetCopy.QuickTick
@@ -131,17 +131,11 @@ fun TargetScreen(targetId: String) {
                     TargetAddRow("Add a part…", onClick = { nav.push(Route.Create(parentId = targetId)) })
                 }
             } else if (!resting && kind != null) {
-                if (kind != LeafKind.HEALTH && target.dataSource != DataSource.MANUAL) {
-                    Text(
-                        "Nothing has come from Health yet. You can add it by hand for now.",
-                        style = MellowTheme.type.body.copy(color = MellowColors.Muted)
-                    )
-                }
                 when (kind) {
                     LeafKind.CHECK -> BigTick(app, ev, target, r, today)
                     LeafKind.SLOTS -> SlotRows(app, target, r, today)
                     LeafKind.SETS -> SetsBlock(app, target, today)
-                    LeafKind.HEALTH -> HealthNote()
+                    LeafKind.HEALTH -> HealthNote(app, target, hasReadings = logs.isNotEmpty())
                     LeafKind.LATEST -> Entries(app, target, r, today, latestOnly = true)
                     LeafKind.COUNTED -> Entries(app, target, r, today, latestOnly = false)
                 }
@@ -329,13 +323,8 @@ private fun SetsBlock(app: AppState, target: Target, today: LocalDate) {
 }
 
 @Composable
-private fun HealthNote() {
-    Well {
-        Text(
-            "This comes from Health and updates on its own. Nothing to add by hand.",
-            style = MellowTheme.type.body.copy(color = MellowColors.Label)
-        )
-    }
+private fun HealthNote(app: AppState, target: Target, hasReadings: Boolean) {
+    Well { HealthSourceNote(app, target, hasReadings) }
 }
 
 @Composable

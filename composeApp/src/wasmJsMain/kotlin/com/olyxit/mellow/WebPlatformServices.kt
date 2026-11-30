@@ -9,6 +9,7 @@ import com.olyxit.mellow.shared.ai.InferenceRequest
 import com.olyxit.mellow.shared.ai.InferenceResult
 import com.olyxit.mellow.shared.ai.InferenceSource
 import com.olyxit.mellow.shared.ai.Platform
+import com.olyxit.mellow.shared.connect.HealthProvider
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.engine.PlannedReminder
 import com.olyxit.mellow.shared.store.SnapshotStorage
@@ -131,6 +132,10 @@ actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error
     onDone(null, "Voice input is not available on the web yet.")
 actual fun stopVoice() {}
 actual suspend fun readHealth(days: Int): HealthRead = HealthRead(emptyList(), "Health sync is not available on the web yet.")
+
+actual fun healthAvailable(): Boolean = false
+
+actual fun healthProvider(): HealthProvider? = null
 actual fun remindersAvailable(): Boolean = false
 
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on the web yet."

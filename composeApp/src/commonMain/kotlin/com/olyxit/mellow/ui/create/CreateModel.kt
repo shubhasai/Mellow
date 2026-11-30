@@ -1,6 +1,8 @@
 package com.olyxit.mellow.ui.create
 
+import com.olyxit.mellow.shared.connect.HealthMeasures
 import com.olyxit.mellow.shared.engine.TargetValidator
+import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.Aggregation
 import com.olyxit.mellow.shared.model.LogIds
 import com.olyxit.mellow.shared.model.RecurrenceRule
@@ -144,7 +146,9 @@ data class PartDraft(
     /** true = INHERIT; false = its own weekly days ([weekDays] empty = any day that week). */
     val sameDays: Boolean = true,
     val weekDays: Set<DayOfWeek> = emptySet(),
-    val parts: List<PartDraft> = emptyList()
+    val parts: List<PartDraft> = emptyList(),
+    /** Where its numbers come from; only used for a number goal. */
+    val source: DataSource = DataSource.MANUAL
 )
 
 // ------------------------------------------------------------------ building targets
@@ -156,15 +160,27 @@ data class CreateDraft(
     val number: Double?,
     val unit: String,
     val schedule: ScheduleDraft,
-    val parts: List<PartDraft>
+    val parts: List<PartDraft>,
+    /** Where its numbers come from; only used for a number goal. */
+    val source: DataSource = DataSource.MANUAL
 )
+
+/** [t] filled in from [source] when it is a number goal; the measure sets unit and aggregation. */
+private fun connected(t: Target, kind: Kind, source: DataSource): Target =
+    if (kind.needsNumber && source != DataSource.MANUAL) HealthMeasures.bind(t, source) else t
+
+/** A source that still fits [kind]: switching to a kind the measure cannot fill goes back to by hand. */
+fun sourceFor(kind: Kind, source: DataSource): DataSource {
+    val measure = HealthMeasures.of(source) ?: return DataSource.MANUAL
+    return if (kind.needsNumber && kind.mode in measure.modes) source else DataSource.MANUAL
+}
 
 fun buildTargets(draft: CreateDraft, parent: Target?, siblings: List<Target>, now: Instant): List<Target> {
     val out = ArrayList<Target>()
     val s = draft.schedule
     val rootId = LogIds.random()
     val isPlan = draft.kind == Kind.PLAN
-    out += Target(
+    out += connected(Target(
         id = rootId,
         parentId = parent?.id,
         title = draft.title.trim(),
@@ -179,10 +195,10 @@ fun buildTargets(draft: CreateDraft, parent: Target?, siblings: List<Target>, no
         reminderTimes = s.reminders.distinct().sorted(),
         sortOrder = (siblings.maxOfOrNull { it.sortOrder } ?: -1) + 1,
         updatedAt = now
-    )
+    ), draft.kind, draft.source)
     if (isPlan) {
         fun addPart(p: PartDraft, parentId: String, index: Int, nested: Boolean) {
-            out += Target(
+            out += connected(Target(
                 id = p.id,
                 parentId = parentId,
                 title = p.title.trim(),
@@ -195,7 +211,7 @@ fun buildTargets(draft: CreateDraft, parent: Target?, siblings: List<Target>, no
                 startDate = s.start,
                 sortOrder = index,
                 updatedAt = now
-            )
+            ), p.kind, p.source)
             p.parts.forEachIndexed { i, sub -> addPart(sub, p.id, i, nested = true) }
         }
         draft.parts.forEachIndexed { i, p -> addPart(p, rootId, i, nested = false) }
@@ -327,5 +343,6 @@ fun partSubtitle(p: PartDraft, childWord: String = "parts"): String {
     }
     val goal = if (p.kind.needsNumber) goalWords(p.kind, p.number, p.unit).replaceFirstChar { it.uppercase() } else null
     val subs = if (p.parts.isEmpty()) null else "${p.parts.size} ${if (p.parts.size == 1) childWord.removeSuffix("s") else childWord}"
-    return listOfNotNull(days, goal, subs).joinToString(" · ")
+    val from = if (p.kind.needsNumber) HealthMeasures.of(p.source)?.let { "From ${it.label.lowercase()}" } else null
+    return listOfNotNull(days, goal, from, subs).joinToString(" · ")
 }

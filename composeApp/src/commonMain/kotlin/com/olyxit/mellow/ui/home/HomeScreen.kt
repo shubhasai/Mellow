@@ -15,7 +15,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.material3.Text
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +97,23 @@ fun HomeScreen() {
         return
     }
 
-    BoxWithConstraints(Modifier.fillMaxSize()) {
+    // Pulling down anywhere on Home opens Milo already listening: a pill follows the finger
+    // and says when to let go.
+    var pull by remember { mutableFloatStateOf(0f) }
+    val pullThreshold = with(LocalDensity.current) { 88.dp.toPx() }
+    BoxWithConstraints(
+        Modifier.fillMaxSize().pointerInput(Unit) {
+            detectVerticalDragGestures(
+                onDragEnd = {
+                    val open = pull >= pullThreshold
+                    pull = 0f
+                    // Straight into listening where there is a microphone; otherwise the text bar.
+                    if (open) nav.push(Route.Milo(startVoice = voiceAvailable()))
+                },
+                onDragCancel = { pull = 0f }
+            ) { _, dy -> pull = (pull + dy).coerceIn(0f, pullThreshold * 1.4f) }
+        }
+    ) {
         val screenHeight = maxHeight
         SceneBackground(Scene.HOME)
         Column(Modifier.fillMaxSize()) {
@@ -131,6 +154,26 @@ fun HomeScreen() {
                 MiloBar(
                     onClick = { nav.push(Route.Milo()) },
                     onMic = if (voiceAvailable()) ({ nav.push(Route.Milo(startVoice = true)) }) else null
+                )
+            }
+        }
+        if (pull > 0f) {
+            val progress = (pull / pullThreshold).coerceIn(0f, 1f)
+            Box(
+                Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+                    .graphicsLayer {
+                        translationY = pull * 0.6f - 24.dp.toPx()
+                        alpha = progress
+                    }
+            ) {
+                val talk = voiceAvailable()
+                GlassPill(
+                    when {
+                        pull >= pullThreshold -> if (talk) "Let go and talk to Milo" else "Let go to ask Milo"
+                        else -> if (talk) "Pull to talk to Milo" else "Pull to ask Milo"
+                    }
                 )
             }
         }

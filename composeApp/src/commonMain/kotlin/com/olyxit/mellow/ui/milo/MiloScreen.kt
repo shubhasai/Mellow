@@ -31,6 +31,8 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInParent
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
@@ -80,7 +82,14 @@ import kotlinx.coroutines.launch
  * typing it is the app's search; after a send it is the chat.
  */
 @Composable
-fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: Boolean = false) {
+fun MiloScreen(
+    targetId: String?,
+    prefill: String?,
+    deep: Boolean,
+    startVoice: Boolean = false,
+    /** A past exchange to reopen: its thread is shown around it, ready to carry on. */
+    openRecordId: String? = null
+) {
     val app = LocalAppState.current
     val nav = LocalNavigator.current
 
@@ -119,6 +128,10 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
                     draft.pending = Resolution.DISMISSED
                     app.setChatOutcome(draft.turn?.historyId, ChatOutcome.DISMISSED)
                 }
+                // A typed answer to an open question settles that question's card.
+                turn.answersChoiceOf?.let { asked ->
+                    session.entries.firstOrNull { it.turn?.historyId == asked }?.let { it.choice = Resolution.ADDED; it.choicePicked = null }
+                }
                 entry.turn = turn
             } catch (e: CancellationException) {
                 throw e
@@ -142,10 +155,18 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
         val openDraft = session.entries.lastOrNull { e ->
             e.pending == Resolution.OPEN && e.turn?.pending.orEmpty().any { it.action.type == AiActionType.CREATE_TARGET }
         }
+        session.scrollTo = null
         val entry = MiloEntry(text, useDeep || openDraft?.deep == true)
         entry.revises = openDraft
         session.entries += entry
         run(entry)
+    }
+
+    /** Reopens a past exchange here, with its thread around it, ready to carry on. */
+    fun openPast(record: com.olyxit.mellow.shared.store.ChatRecord) {
+        if (isBusy()) return
+        session.openFrom(record, app.chatHistory(all = true).filter { it.thread == record.thread })
+        runCatching { focusRequester.requestFocus() }
     }
 
     fun prefillInput(text: String) {
@@ -177,7 +198,12 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
     LaunchedEffect(owner) {
         if (session.opened) return@LaunchedEffect
         session.opened = true
+        val reopen = openRecordId?.let { id -> app.chatHistory(all = true).firstOrNull { it.id == id } }
         when {
+            reopen != null -> {
+                session.openFrom(reopen, app.chatHistory(all = true).filter { it.thread == reopen.thread })
+                runCatching { focusRequester.requestFocus() }
+            }
             !prefill.isNullOrBlank() -> send(prefill, forceDeep = deep)
             // Opened from a mic button: start listening, and leave the keyboard down.
             startVoice && voiceAvailable() -> toggleVoice()
@@ -188,8 +214,17 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
 
     val last = session.entries.lastOrNull()
     LaunchedEffect(session.entries.size, last?.turn, last?.failed) {
+        // A reopened conversation scrolls to the exchange that was tapped instead.
+        if (session.scrollTo != null) return@LaunchedEffect
         delay(60)
         scroll.animateScrollTo(scroll.maxValue)
+    }
+    var reopenedAt by remember { mutableStateOf<Int?>(null) }
+    LaunchedEffect(reopenedAt) {
+        val y = reopenedAt ?: return@LaunchedEffect
+        delay(60)
+        scroll.scrollTo(y)
+        session.scrollTo = null
     }
 
     val actions = EntryActions(
@@ -237,7 +272,31 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
                 entry.turn = app.milo.proposeChange(change, targetId)
                 session.entries += entry
             }
-        }
+        },
+        onChoose = { e, option ->
+            if (e.choice == Resolution.OPEN) {
+                // Exactly the tapped option, as one undoable batch; the history notes the pick.
+                val batch = app.mutate { app.milo.choose(e.turn?.historyId, option) }
+                e.choiceBatchId = batch?.id
+                e.choicePicked = option.title
+                e.choice = Resolution.ADDED
+            }
+        },
+        onDismissChoice = { e ->
+            app.mutate { app.milo.dismissChoice(e.turn?.historyId) }
+            e.choice = Resolution.DISMISSED
+        },
+        onUndoChoice = { e ->
+            e.choiceBatchId?.let { app.undo(it) }
+            e.choiceUndone = true
+            app.setChatOutcome(e.turn?.historyId, ChatOutcome.UNDONE)
+        },
+        onUndoStored = { e ->
+            e.stored?.undoBatchId?.let { app.undo(it) }
+            e.undone = true
+            app.setChatOutcome(e.stored?.id, ChatOutcome.UNDONE)
+        },
+        canUndo = { batch -> app.store.undoJournal().any { it.id == batch } }
     )
 
     val typed = input.text.trim()
@@ -276,7 +335,7 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
             onModel = { pickingModel = !pickingModel },
             subtitle = target?.let { "About ${it.title}" } ?: if (planMode) "Building a plan" else "Here when you need me",
             onStartOver = if (session.entries.isNotEmpty() && !busy) {
-                { session.entries.clear(); planMode = false }
+                { session.entries.clear(); session.scrollTo = null; planMode = false }
             } else null
         )
         if (pickingModel) MiloModelPicker(app)
@@ -286,12 +345,17 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             when {
-                session.entries.isNotEmpty() -> session.entries.forEach { EntryView(it, actions) }
+                session.entries.isNotEmpty() -> session.entries.forEach { e ->
+                    val focus = e.stored != null && e.stored?.id == session.scrollTo
+                    Box(if (focus) Modifier.onGloballyPositioned { reopenedAt = it.positionInParent().y.toInt() } else Modifier) {
+                        EntryView(e, actions)
+                    }
+                }
                 target != null -> TaskSuggestions(
                     title = target.title,
                     onSend = { send(it) },
                     onNote = { prefillInput("Add a note: ") }
-                ).also { EarlierChats(app, targetId) }
+                ).also { EarlierChats(app, targetId, onOpen = ::openPast) }
                 typed.isNotEmpty() && !planMode -> SearchResults(app, typed, onAsk = { send(typed) })
                 else -> OpeningContent(
                     app = app,
@@ -307,7 +371,7 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: B
                 )
             }
             // Past conversations, kept on this device, under the opening view.
-            if (session.entries.isEmpty() && target == null && (typed.isEmpty() || planMode)) EarlierChats(app, null)
+            if (session.entries.isEmpty() && target == null && (typed.isEmpty() || planMode)) EarlierChats(app, null, onOpen = ::openPast)
             Box(Modifier.height(8.dp))
         }
     }
@@ -521,13 +585,13 @@ private fun MiloInputPill(
 
 /** The last few past exchanges for this thread, and a way to all of them. */
 @Composable
-private fun EarlierChats(app: AppState, targetId: String?) {
+private fun EarlierChats(app: AppState, targetId: String?, onOpen: (com.olyxit.mellow.shared.store.ChatRecord) -> Unit) {
     val nav = LocalNavigator.current
     val past = app.chatHistory(targetId)
     if (past.isEmpty()) return
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         SectionLabel("Earlier")
-        past.takeLast(2).asReversed().forEach { HistoryExchange(it, compact = true) }
+        past.takeLast(2).asReversed().forEach { record -> HistoryExchange(record, compact = true, onOpen = { onOpen(record) }) }
         TextLink(if (past.size > 2) "See all ${past.size}" else "See history", { nav.push(Route.MiloHistory(targetId)) })
     }
 }

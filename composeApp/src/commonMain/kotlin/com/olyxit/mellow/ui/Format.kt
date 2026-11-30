@@ -36,7 +36,22 @@ private fun money(value: Double, unit: String): String {
 fun amount(value: Double, unit: String): String = when {
     unit.isBlank() -> value.pretty()
     isCurrency(unit) -> money(value, unit)
-    else -> "${value.pretty()} $unit"
+    else -> "${value.pretty()} ${if (value == 1.0) singular(unit) else unit}"
+}
+
+/**
+ * "doses" → "dose" for an amount of exactly one. Units are typed by the user, so this only
+ * handles the plain English plurals and leaves anything else as written.
+ */
+fun singular(unit: String): String {
+    val u = unit.lowercase()
+    return when {
+        u.length < 4 -> unit // "hrs", "lbs", "kms" and short abbreviations read fine either way
+        u.endsWith("sses") || u.endsWith("shes") || u.endsWith("ches") || u.endsWith("xes") -> unit.dropLast(2)
+        u.endsWith("ss") || u.endsWith("us") || u.endsWith("is") -> unit
+        u.endsWith("s") -> unit.dropLast(1)
+        else -> unit
+    }
 }
 
 /** "3 of 8 glasses", "$212.50 of $500". */

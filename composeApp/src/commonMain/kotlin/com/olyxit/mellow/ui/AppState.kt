@@ -14,7 +14,15 @@ import com.olyxit.mellow.currentAccount
 import com.olyxit.mellow.currentIdToken
 import com.olyxit.mellow.currentPlatform
 import com.olyxit.mellow.fetchRemoteAiConfig
+import com.olyxit.mellow.healthProvider
 import com.olyxit.mellow.isOnline
+import com.olyxit.mellow.readHealth
+import com.olyxit.mellow.healthAvailable as platformHealthAvailable
+import com.olyxit.mellow.shared.ai.AiActionType
+import com.olyxit.mellow.shared.connect.HealthAutoSync
+import com.olyxit.mellow.shared.connect.HealthSync
+import com.olyxit.mellow.shared.connect.HealthSyncResult
+import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.ai.Milo
 import com.olyxit.mellow.shared.ai.ModelChoice
 import com.olyxit.mellow.shared.ai.MiloTurn
@@ -35,11 +43,21 @@ import com.olyxit.mellow.shared.sync.SyncOutcome
 import com.olyxit.mellow.syncBaseUrl
 import kotlin.time.Clock
 import kotlin.time.Instant
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.LocalDateTime
 import kotlinx.datetime.TimeZone
 import kotlinx.datetime.toLocalDateTime
+
+/**
+ * The last health read. [result] is null when the read failed; [message] is the platform's own
+ * explanation of an empty or refused read, shown calmly where the read was asked for.
+ */
+data class HealthStatus(val at: Instant, val readings: Int, val result: HealthSyncResult?, val message: String?)
 
 /** How often Milo speaks up on its own (the bubble on Home). */
 enum class MiloVoice { ONLY_WHEN_ASKED, A_LITTLE, MORE }
@@ -162,6 +180,78 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     fun saveTargets(targets: List<Target>) = mutate { upsertTargets(targets.map { it.copy(updatedAt = now()) }) }
     fun deleteTarget(id: String) = mutate { deleteTargetTree(id, now()) }
 
+    // ---------------------------------------------------------------- health
+
+    /** Whether this device can read health data, so tasks can be connected to it. */
+    val healthAvailable: Boolean = platformHealthAvailable().also { milo.healthAvailable = it }
+
+    /** "Apple Health" on iOS; "Health" where the platform has no store. */
+    val healthLabel: String = healthProvider()?.label ?: "Health"
+
+    /** The last read on this device, for the task screen and Settings. Null until one ran. */
+    var healthStatus by mutableStateOf<HealthStatus?>(null)
+        private set
+
+    /** When a read last brought data in on this device; kept across restarts. */
+    var healthUpdatedAt by mutableStateOf(store.setting(KEY_HEALTH_UPDATED)?.let { runCatching { Instant.parse(it) }.getOrNull() })
+        private set
+
+    /** A read is running now. */
+    var healthSyncing by mutableStateOf(false)
+        private set
+
+    private var lastHealthAttempt: Instant? = null
+    private val healthLock = Mutex()
+
+    /**
+     * Reads recent health data onto every connected task. Does nothing (and asks for no permission)
+     * unless health is available here and a live task is connected; otherwise at most once every
+     * [HealthAutoSync.THROTTLE] unless [force]. Never throws: a failure becomes [healthStatus].
+     * Returns null when nothing was read.
+     */
+    suspend fun syncHealth(force: Boolean = false, days: Int = HealthAutoSync.DAYS): HealthStatus? = healthLock.withLock {
+        val bound = HealthAutoSync.boundTargets(store.targets())
+        if (!HealthAutoSync.shouldSync(healthAvailable, bound.size, lastHealthAttempt, now(), force)) return@withLock null
+        lastHealthAttempt = now()
+        healthSyncing = true
+        val status = try {
+            val read = readHealth(days)
+            val result = HealthSync.apply(store, read.samples, now(), timeZone)
+            HealthStatus(now(), read.samples.size, result, read.message)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            HealthStatus(now(), 0, null, "Could not read $healthLabel just now.")
+        } finally {
+            healthSyncing = false
+        }
+        if (status.result != null && (status.readings > 0 || status.message == null)) {
+            healthUpdatedAt = status.at
+            store.setSetting(KEY_HEALTH_UPDATED, status.at.toString())
+        }
+        healthStatus = status
+        revision++
+        status
+    }
+
+    /**
+     * The first read for a task that was just connected: a month back, so it starts with some
+     * history. This is what shows the platform's permission prompt the first time.
+     */
+    fun importForNewConnection() {
+        scope.launch { syncHealth(force = true, days = HealthAutoSync.FIRST_IMPORT_DAYS) }
+    }
+
+    /** After Milo created or connected a task, run its first import like the screens do. */
+    private fun importIfConnected(actions: List<PlannedAction>) {
+        val connects = actions.any { planned ->
+            val source = planned.action.draft?.dataSource?.trim()?.uppercase()
+            (planned.action.type == AiActionType.CREATE_TARGET || planned.action.type == AiActionType.UPDATE_TARGET) &&
+                source != null && source != DataSource.MANUAL.name && planned.targetWrites.any { it.dataSource != DataSource.MANUAL }
+        }
+        if (connects) importForNewConnection()
+    }
+
     // ---------------------------------------------------------------- Milo
 
     /** One turn with Milo. Low-risk actions are already applied when this returns. */
@@ -184,11 +274,15 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             allowCloudOnce = allowCloudOnce
         )
         revision++
+        importIfConnected(turn.applied)
         return turn
     }
 
     /** Applies the actions Milo asked to confirm. */
-    fun confirm(pending: List<PlannedAction>): UndoBatch? = milo.confirm(pending).also { revision++ }
+    fun confirm(pending: List<PlannedAction>): UndoBatch? = milo.confirm(pending).also {
+        revision++
+        if (it != null) importIfConnected(pending)
+    }
 
     /** Undoes one batch of Milo's changes, or the latest. */
     fun undo(batchId: String? = null): UndoBatch? = milo.undo(batchId).also { revision++ }
@@ -269,6 +363,8 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         }
         runCatching { account = currentAccount() }
         runCatching { fetchRemoteAiConfig()?.let { milo.config = it } }
+        // Also run on every return to the foreground (App.kt); throttled, and a no-op with no connected task.
+        syncHealth()
     }
 
     companion object {
@@ -280,6 +376,7 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         // installs as finished, so it is no longer read.
         private const val KEY_ONBOARDED = "onboardingFinished"
         private const val DONE = "done"
+        private const val KEY_HEALTH_UPDATED = "healthUpdatedAt"
 
         fun create(scope: CoroutineScope): AppState {
             val store = LocalStore(createSnapshotStorage())

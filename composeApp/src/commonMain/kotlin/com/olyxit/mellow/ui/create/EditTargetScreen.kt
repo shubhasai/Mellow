@@ -7,7 +7,10 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import com.olyxit.mellow.shared.connect.HealthMeasures
+import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.DateRange
+import com.olyxit.mellow.ui.health.FillInFrom
 import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.shared.model.TargetStatus
 import com.olyxit.mellow.shared.model.TrackingMode
@@ -63,6 +66,9 @@ fun EditTargetScreen(targetId: String) {
     var title by remember(targetId) { mutableStateOf(target.title) }
     var numberText by remember(targetId) { mutableStateOf(target.targetValue?.pretty().orEmpty()) }
     var unit by remember(targetId) { mutableStateOf(target.unit) }
+    var source by remember(targetId) { mutableStateOf(target.dataSource) }
+    // A number goal with no parts can be filled in from health data.
+    val connectable = !isChecklist && children.isEmpty()
     var schedule by remember(targetId) { mutableStateOf(ScheduleDraft.fromTarget(target, children.size)) }
     var problems by remember(targetId) { mutableStateOf(listOf<String>()) }
     var confirmDelete by remember(targetId) { mutableStateOf(false) }
@@ -71,7 +77,13 @@ fun EditTargetScreen(targetId: String) {
     val archived = target.archivedAt != null || target.status == TargetStatus.ARCHIVED
     val noun = if (children.isNotEmpty()) "plan" else "task"
 
-    fun edited(): Target = target.copy(
+    fun withSource(t: Target): Target = when {
+        !connectable -> t
+        source == DataSource.MANUAL -> t.copy(dataSource = DataSource.MANUAL)
+        else -> HealthMeasures.bind(t, source)
+    }
+
+    fun edited(): Target = withSource(target.copy(
         title = title.trim(),
         targetValue = if (isChecklist) {
             when {
@@ -85,7 +97,7 @@ fun EditTargetScreen(targetId: String) {
         endDate = schedule.end,
         reminderTimes = schedule.reminders.distinct().sorted(),
         updatedAt = app.now()
-    )
+    ))
 
     SceneSheetScaffold(
         scene = sceneFor(target, evaluator),
@@ -97,6 +109,8 @@ fun EditTargetScreen(targetId: String) {
                 problems = found
                 if (found.isEmpty()) {
                     app.saveTarget(updated)
+                    // Newly connected (or connected to something else): the first read, with history.
+                    if (updated.dataSource != DataSource.MANUAL && updated.dataSource != target.dataSource) app.importForNewConnection()
                     nav.pop()
                 }
             })
@@ -143,9 +157,16 @@ fun EditTargetScreen(targetId: String) {
             SectionLabel("Name")
             MellowField(title, { title = it }, placeholder = "Name")
 
+            if (connectable) {
+                FillInFrom(app, target.trackingMode, source) { s ->
+                    source = s
+                    // Back to by hand keeps the unit (and everything already imported).
+                    HealthMeasures.of(s)?.let { unit = it.unit }
+                }
+            }
             if (!isChecklist) {
                 SectionLabel(kindOf(target.trackingMode).numberQuestion)
-                NumberUnitFields(numberText, { numberText = it }, unit, { unit = it })
+                NumberUnitFields(numberText, { numberText = it }, unit, { unit = it }, unitLocked = connectable && source != DataSource.MANUAL)
             }
         }
         val often: @Composable () -> Unit = {

@@ -1,5 +1,6 @@
 package com.olyxit.mellow.shared.engine
 
+import com.olyxit.mellow.shared.connect.HealthMeasures
 import com.olyxit.mellow.shared.model.Aggregation
 import com.olyxit.mellow.shared.model.RecurrenceType
 import com.olyxit.mellow.shared.model.RollupMode
@@ -66,6 +67,8 @@ object TargetValidator {
         if (target.trackingMode == TrackingMode.REACH_DOWN_TO && target.aggregation == Aggregation.SUM) {
             problems += "REACH_DOWN_TO needs LATEST or AVERAGE aggregation."
         }
+
+        HealthMeasures.problemWith(target)?.let { problems += it }
 
         if (target.trackingMode != TrackingMode.CHECKLIST && target.targetValue == null && rollup != RollupMode.COMPLETED_CHILDREN) {
             problems += "This tracking mode needs a target value."

@@ -24,14 +24,23 @@ import com.olyxit.mellow.ui.components.SectionLabel
 import com.olyxit.mellow.ui.components.SheetHeader
 import com.olyxit.mellow.ui.components.TextLink
 import com.olyxit.mellow.ui.components.Well
+import com.olyxit.mellow.ui.components.quietClickable
 import com.olyxit.mellow.ui.components.sceneFor
+import com.olyxit.mellow.ui.nav.LocalNavigator
+import com.olyxit.mellow.ui.nav.Route
 import com.olyxit.mellow.ui.relativeDay
 import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
 import kotlinx.datetime.toLocalDateTime
 
 /** What happened to a proposal, in words. Null when there is nothing to say. */
-private fun outcomeWords(record: ChatRecord): String? = when (record.outcome) {
+private fun outcomeWords(record: ChatRecord): String? = if (record.asked != null) {
+    when {
+        record.picked != null -> "Asked, you picked ${record.picked}"
+        record.outcome == ChatOutcome.DISMISSED -> "Asked, none of these"
+        else -> "Asked, not answered"
+    }
+} else when (record.outcome) {
     ChatOutcome.ADDED -> "You added this"
     ChatOutcome.DISMISSED -> "Not added"
     ChatOutcome.UNDONE -> "Undone"
@@ -44,9 +53,9 @@ private fun outcomeWords(record: ChatRecord): String? = when (record.outcome) {
  * [compact] keeps it to a few lines for the "Earlier" list in Milo.
  */
 @Composable
-internal fun HistoryExchange(record: ChatRecord, taskTitle: String? = null, compact: Boolean = false) {
+internal fun HistoryExchange(record: ChatRecord, taskTitle: String? = null, compact: Boolean = false, onOpen: (() -> Unit)? = null) {
     val today = LocalAppState.current.today()
-    Well {
+    Well(if (onOpen != null) Modifier.quietClickable(onClick = onOpen) else Modifier) {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (taskTitle != null) Text("About $taskTitle", style = MellowTheme.type.label)
             Text(record.message, style = MellowTheme.type.rowTitle, maxLines = if (compact) 2 else Int.MAX_VALUE, overflow = TextOverflow.Ellipsis)
@@ -92,6 +101,7 @@ internal fun HistoryExchange(record: ChatRecord, taskTitle: String? = null, comp
 fun MiloHistoryScreen(targetId: String?) {
     val app = LocalAppState.current
     val target = targetId?.let { app.target(it) }
+    val nav = LocalNavigator.current
     val records = app.chatHistory(targetId, all = targetId == null)
     val today = app.today()
     var confirmClear by remember { mutableStateOf(false) }
@@ -113,7 +123,7 @@ fun MiloHistoryScreen(targetId: String?) {
         SheetHeader(
             title = "Earlier with Milo",
             kicker = target?.let { "Milo · ${it.title}" } ?: "Milo",
-            subtitle = "Kept on this device for 90 days. It is never uploaded."
+            subtitle = "Kept on this device for 90 days. It is never uploaded. Tap one to open that conversation."
         )
         if (records.isEmpty()) {
             Text("Nothing here yet. Conversations with Milo will show up here.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
@@ -130,7 +140,11 @@ fun MiloHistoryScreen(targetId: String?) {
                     } else null
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text(time, style = MellowTheme.type.label.copy(color = MellowColors.Muted))
-                        HistoryExchange(record, taskTitle = about)
+                        // Opens the conversation it belongs to, scrolled to this exchange.
+                        HistoryExchange(record, taskTitle = about, onOpen = {
+                            val threadTarget = record.thread.removePrefix("target:").takeIf { record.thread.startsWith("target:") && app.target(it) != null }
+                            nav.push(Route.Milo(targetId = threadTarget, openRecordId = record.id))
+                        })
                     }
                 }
             }

@@ -83,5 +83,8 @@ import Foundation
     @Guide(.anyOf(["SUM_LOGS", "COMPLETED_CHILDREN"]))
     var rollupMode: String?
     var details: String?
+    // Mirrors AiSchema's list: MANUAL plus HealthMeasures.all. Keep in sync when a measure is added.
+    @Guide(.anyOf(["MANUAL", "HEALTH_STEPS", "HEALTH_CALORIES", "HEALTH_SLEEP", "HEALTH_WEIGHT"]))
+    var dataSource: String?
   }
 #endif

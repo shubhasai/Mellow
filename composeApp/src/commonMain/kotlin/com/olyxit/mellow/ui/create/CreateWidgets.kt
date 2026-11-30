@@ -110,9 +110,16 @@ fun WeekdayChips(selected: Set<DayOfWeek>, onChange: (Set<DayOfWeek>) -> Unit, a
     }
 }
 
-/** Number and unit side by side. */
+/** Number and unit side by side. With [unitLocked] the unit is set elsewhere (a connected measure) and only shown. */
 @Composable
-fun NumberUnitFields(number: String, onNumber: (String) -> Unit, unit: String, onUnit: (String) -> Unit, unitHint: String = "steps, pages, $") {
+fun NumberUnitFields(
+    number: String,
+    onNumber: (String) -> Unit,
+    unit: String,
+    onUnit: (String) -> Unit,
+    unitHint: String = "steps, pages, $",
+    unitLocked: Boolean = false
+) {
     Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         MellowField(
             value = number,
@@ -121,7 +128,17 @@ fun NumberUnitFields(number: String, onNumber: (String) -> Unit, unit: String, o
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
             modifier = Modifier.weight(1f)
         )
-        MellowField(value = unit, onValueChange = onUnit, placeholder = unitHint, modifier = Modifier.weight(1f))
+        if (unitLocked) {
+            Box(
+                Modifier.weight(1f).heightIn(min = 52.dp).clip(com.olyxit.mellow.ui.components.FieldShape)
+                    .background(MellowColors.Well).padding(horizontal = 16.dp),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                Text(unit, style = MellowTheme.type.bodyLarge.copy(color = MellowColors.Muted))
+            }
+        } else {
+            MellowField(value = unit, onValueChange = onUnit, placeholder = unitHint, modifier = Modifier.weight(1f))
+        }
     }
 }
 

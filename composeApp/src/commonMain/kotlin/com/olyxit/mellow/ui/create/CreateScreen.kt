@@ -31,7 +31,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.unit.dp
+import com.olyxit.mellow.shared.connect.HealthMeasures
+import com.olyxit.mellow.shared.model.DataSource
 import com.olyxit.mellow.shared.model.RecurrenceType
+import com.olyxit.mellow.ui.health.FillInFrom
 import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.ui.LocalAppState
 import com.olyxit.mellow.ui.components.CircleAction
@@ -83,6 +86,7 @@ fun CreateTargetScreen(parentId: String?, initialTitle: String? = null) {
     var kind by remember { mutableStateOf(Kind.TICK) }
     var numberText by remember { mutableStateOf("") }
     var unit by remember { mutableStateOf("") }
+    var source by remember { mutableStateOf(DataSource.MANUAL) }
     var schedule by remember {
         mutableStateOf(
             ScheduleDraft(
@@ -144,7 +148,7 @@ fun CreateTargetScreen(parentId: String?, initialTitle: String? = null) {
     }
     PlatformBackHandler(enabled = path.isNotEmpty() || index > 0) { back() }
 
-    val draft = CreateDraft(title, kind, number, unit, schedule, if (kind == Kind.PLAN) parts else emptyList())
+    val draft = CreateDraft(title, kind, number, unit, schedule, if (kind == Kind.PLAN) parts else emptyList(), source)
     val siblings = app.targets.filter { it.parentId == parentId }
     val built = remember(draft, app.revision) { buildTargets(draft, parent, siblings, app.now()) }
     val problems = remember(built) { problemsFor(built, app.targets) }
@@ -179,6 +183,8 @@ fun CreateTargetScreen(parentId: String?, initialTitle: String? = null) {
                     {
                         if (problems.isEmpty()) {
                             app.saveTargets(built)
+                            // The first read for a connected task: this is when the platform asks for access.
+                            if (built.any { it.dataSource != DataSource.MANUAL }) app.importForNewConnection()
                             nav.replace(Route.Target(built.first().id))
                         }
                     },
@@ -208,10 +214,15 @@ fun CreateTargetScreen(parentId: String?, initialTitle: String? = null) {
             Step.NAME -> NameStep(
                 kicker = kicker,
                 title = title, onTitle = { title = it },
-                kind = kind, onKind = { kind = it },
+                kind = kind, onKind = { kind = it; source = sourceFor(it, source) },
                 allowPlan = parent == null,
                 numberText = numberText, onNumber = { numberText = it },
-                unit = unit, onUnit = { unit = it }
+                unit = unit, onUnit = { unit = it },
+                source = source,
+                onSource = { s ->
+                    source = s
+                    HealthMeasures.of(s)?.let { unit = it.unit }
+                }
             )
             Step.OFTEN -> {
                 SheetHeader(title = "How often?", kicker = kicker)
@@ -264,8 +275,11 @@ private fun ColumnScope.NameStep(
     numberText: String,
     onNumber: (String) -> Unit,
     unit: String,
-    onUnit: (String) -> Unit
+    onUnit: (String) -> Unit,
+    source: DataSource,
+    onSource: (DataSource) -> Unit
 ) {
+    val app = LocalAppState.current
     SheetHeader(title = "What is it?", kicker = kicker)
     MellowField(title, onTitle, placeholder = "Gym plan, read 20 pages, budget")
     SectionLabel("How will you keep track?")
@@ -274,8 +288,13 @@ private fun ColumnScope.NameStep(
         RadioRow(k.label, k.hint, kind == k) { onKind(k) }
     }
     if (kind.needsNumber) {
+        FillInFrom(app, kind.mode, source, onSource)
         SectionLabel(kind.numberQuestion)
-        NumberUnitFields(numberText, onNumber, unit, onUnit, unitHint = if (kind == Kind.DOWN_TO) "kg, $" else "steps, pages, $")
+        NumberUnitFields(
+            numberText, onNumber, unit, onUnit,
+            unitHint = if (kind == Kind.DOWN_TO) "kg, $" else "steps, pages, $",
+            unitLocked = source != DataSource.MANUAL
+        )
     }
 }
 
@@ -348,13 +367,19 @@ private fun ColumnScope.PartEditor(
             SectionLabel("How will you keep track?")
             Column {
                 listOf(Kind.TICK, Kind.REACH, Kind.UNDER, Kind.DOWN_TO).forEach { k ->
-                    RadioRow(k.label, null, part.kind == k) { onChange(part.copy(kind = k)) }
+                    RadioRow(k.label, null, part.kind == k) { onChange(part.copy(kind = k, source = sourceFor(k, part.source))) }
                 }
             }
             if (part.kind.needsNumber) {
                 var numberText by remember(part.id) { mutableStateOf(part.number?.pretty().orEmpty()) }
+                FillInFrom(LocalAppState.current, part.kind.mode, part.source) { s ->
+                    onChange(part.copy(source = s, unit = HealthMeasures.of(s)?.unit ?: part.unit))
+                }
                 SectionLabel(part.kind.numberQuestion)
-                NumberUnitFields(numberText, { numberText = it; onChange(part.copy(number = parseNumber(it))) }, part.unit, { onChange(part.copy(unit = it)) })
+                NumberUnitFields(
+                    numberText, { numberText = it; onChange(part.copy(number = parseNumber(it))) }, part.unit, { onChange(part.copy(unit = it)) },
+                    unitLocked = part.source != DataSource.MANUAL
+                )
             }
         },
         end = {
@@ -447,6 +472,7 @@ private fun reviewSentences(d: CreateDraft, parent: Target?, today: LocalDate): 
     } else {
         "$title · $often."
     }
+    if (d.kind.needsNumber) HealthMeasures.of(d.source)?.let { lines += "Fills in on its own from your ${it.label.lowercase()}." }
     if (parent != null) lines += "A part of ${parent.title}."
     if (d.kind == Kind.PLAN) {
         if (d.parts.isEmpty()) {

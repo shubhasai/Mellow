@@ -22,6 +22,11 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.lifecycle.Lifecycle
+import kotlinx.coroutines.launch
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.platform.LocalLifecycleOwner
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
@@ -72,6 +77,15 @@ fun App() {
         val app = remember { AppState.create(scope) }
         val nav = remember { Navigator() }
         LaunchedEffect(Unit) { app.start() }
+        // Back in the foreground: refresh connected tasks from health data (throttled in AppState).
+        val lifecycleOwner = LocalLifecycleOwner.current
+        DisposableEffect(lifecycleOwner) {
+            val observer = LifecycleEventObserver { _, event ->
+                if (event == Lifecycle.Event.ON_RESUME) scope.launch { app.syncHealth() }
+            }
+            lifecycleOwner.lifecycle.addObserver(observer)
+            onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+        }
         val focusManager = LocalFocusManager.current
 
         CompositionLocalProvider(LocalAppState provides app, LocalNavigator provides nav) {
@@ -151,7 +165,7 @@ private fun RouteContent(route: Route) {
         is Route.LogEntry -> LogEntryScreen(route.targetId, route.logId)
         is Route.Create -> CreateTargetScreen(route.parentId, route.title)
         is Route.EditTarget -> EditTargetScreen(route.id)
-        is Route.Milo -> MiloScreen(route.targetId, route.prefill, route.deep, route.startVoice)
+        is Route.Milo -> MiloScreen(route.targetId, route.prefill, route.deep, route.startVoice, route.openRecordId)
         is Route.MiloHistory -> MiloHistoryScreen(route.targetId)
         Route.Templates -> TemplatesScreen()
         is Route.TemplatePreview -> TemplatePreviewScreen(route.id)

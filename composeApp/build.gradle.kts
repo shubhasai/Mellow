@@ -71,6 +71,11 @@ kotlin {
             implementation(libs.androidx.credentials)
             implementation(libs.androidx.credentials.play)
             implementation(libs.googleid)
+            implementation(libs.health.connect)
+        }
+
+        androidUnitTest.dependencies {
+            implementation(libs.kotlin.test)
         }
     }
 }

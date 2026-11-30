@@ -37,7 +37,8 @@ object HealthSync {
             for (target in targets) {
                 // A summed target would double count if hand-entered logs stayed next to the
                 // connector's buckets for the same day, so the connector's data replaces them.
-                if (target.aggregation == Aggregation.SUM) {
+                // AVERAGE averages per-day totals, so it would double count the same way.
+                if (replacesHandEntries(target.aggregation)) {
                     val syncedDates = forSource.map { it.date }.toSet()
                     store.logsFor(target.id)
                         .filter { it.externalId == null && it.localDate in syncedDates }
@@ -60,6 +61,9 @@ object HealthSync {
         }
         return HealthSyncResult(written, touched.size, replaced)
     }
+
+    /** Whether a reading replaces that day's hand-entered logs on a target with [aggregation]. */
+    fun replacesHandEntries(aggregation: Aggregation): Boolean = aggregation != Aggregation.LATEST
 
     /** e.g. "health_steps_2026-11-26_14" for an hourly bucket, "health_weight_2026-11-26" for a daily one. */
     fun externalId(sample: HealthSample): String {

@@ -18,6 +18,9 @@ final class SwiftHealthKitBridge {
     let message: String?
   }
 
+  /// Whether HealthKit exists on this device (not on some iPads). Asks for no permission.
+  var available: Bool { HKHealthStore.isHealthDataAvailable() }
+
   /// `onDone` receives the JSON described on `IosNativeServices.readHealth`.
   func read(days: Int, onDone: @escaping (String?) -> Void) {
     Task {

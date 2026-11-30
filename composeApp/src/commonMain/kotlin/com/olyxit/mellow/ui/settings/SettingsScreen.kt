@@ -26,10 +26,9 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.DebugHarness
 import com.olyxit.mellow.currentPlatformName
-import com.olyxit.mellow.readHealth
 import com.olyxit.mellow.scheduleReminders
 import com.olyxit.mellow.shared.MellowInfo
-import com.olyxit.mellow.shared.connect.HealthSync
+import com.olyxit.mellow.ui.health.ago
 import com.olyxit.mellow.shared.engine.ReminderPlanner
 import com.olyxit.mellow.shared.model.CloudConsent
 import com.olyxit.mellow.shared.sync.SyncOutcome
@@ -212,25 +211,34 @@ fun SettingsScreen() {
                 // ------------------------------------------------------------ Health
                 Group("Health") {
                     SettingsRow(
-                        title = "Import from Health",
-                        subtitle = "The last 7 days of steps, sleep and other readings",
+                        title = "Import from ${app.healthLabel}",
+                        subtitle = when {
+                            !app.healthAvailable -> "Not available on this device"
+                            app.healthSyncing -> "Reading now"
+                            app.healthUpdatedAt != null -> "Connected tasks, last 7 days · updated ${ago(app.healthUpdatedAt!!, app.now(), app.timeZone)}"
+                            else -> "Connected tasks, the last 7 days. It also runs on its own."
+                        },
                         note = healthNote,
                         enabled = busy == null || busy == Op.HEALTH,
                         onClick = {
                             run(Op.HEALTH, { healthNote = it }) {
-                                val read = readHealth(days = 7)
-                                val result = HealthSync.apply(app.store, read.samples, app.now(), app.timeZone)
-                                app.changed()
-                                healthNote = buildString {
-                                    append("${plural(read.samples.size, "reading")}, ${plural(result.logsWritten, "entry", "entries")} ")
-                                    append("on ${plural(result.targetsTouched, "task")}")
-                                    if (result.manualLogsReplaced > 0) append(", replacing ${result.manualLogsReplaced} entered by hand")
-                                    append(".")
-                                    read.message?.let { append(" $it") }
+                                val status = app.syncHealth(force = true)
+                                healthNote = when {
+                                    !app.healthAvailable -> "${app.healthLabel} cannot be read on this device."
+                                    status == null -> "No task is connected yet. Choose “Fill in from” when you create or edit a task."
+                                    status.result == null -> status.message ?: "Could not read ${app.healthLabel} just now."
+                                    else -> buildString {
+                                        val result = status.result
+                                        append("${plural(status.readings, "reading")}, ${plural(result.logsWritten, "entry", "entries")} ")
+                                        append("on ${plural(result.targetsTouched, "task")}")
+                                        if (result.manualLogsReplaced > 0) append(", replacing ${result.manualLogsReplaced} entered by hand")
+                                        append(".")
+                                        status.message?.let { append(" $it") }
+                                    }
                                 }
                             }
                         },
-                        trailing = if (busy == Op.HEALTH) ({ RowStatus("Reading…") }) else null
+                        trailing = if (busy == Op.HEALTH || app.healthSyncing) ({ RowStatus("Reading…") }) else null
                     )
                     SettingsRow(
                         title = "Upload health readings",

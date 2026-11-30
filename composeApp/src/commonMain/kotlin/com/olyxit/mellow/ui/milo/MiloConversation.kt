@@ -31,7 +31,10 @@ import com.olyxit.mellow.shared.ai.ExecutionBadge
 import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.ai.RiskTier
+import com.olyxit.mellow.shared.ai.ChoiceOption
 import com.olyxit.mellow.shared.ai.LogLine
+import com.olyxit.mellow.shared.store.ChatOutcome
+import com.olyxit.mellow.shared.store.ChatRecord
 import com.olyxit.mellow.shared.ai.LookBackKind
 import com.olyxit.mellow.shared.ai.RouteBlock
 import com.olyxit.mellow.shared.engine.Finding
@@ -73,7 +76,15 @@ internal class EntryActions(
     val onSaveToNotes: ((MiloEntry) -> Unit)?,
     val onOpenNotes: (() -> Unit)?,
     /** A finding's suggested change was tapped: show it as a normal card to confirm. */
-    val onSuggestedChange: (MiloEntry, SuggestedChange) -> Unit
+    val onSuggestedChange: (MiloEntry, SuggestedChange) -> Unit,
+    /** An option on a question Milo asked was tapped: apply exactly that one. */
+    val onChoose: (MiloEntry, ChoiceOption) -> Unit,
+    val onDismissChoice: (MiloEntry) -> Unit,
+    val onUndoChoice: (MiloEntry) -> Unit,
+    /** Undo a change from a reopened exchange, by its stored batch id. */
+    val onUndoStored: (MiloEntry) -> Unit,
+    /** Whether a stored undo batch can still be undone. */
+    val canUndo: (String) -> Boolean
 )
 
 /** The badge label without its leading emoji: "On-device · Gemini Nano". */
@@ -180,7 +191,9 @@ internal fun EntryView(entry: MiloEntry, actions: EntryActions) {
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         UserLine(entry.message)
         val turn = entry.turn
+        val stored = entry.stored
         when {
+            stored != null -> StoredView(entry, stored, actions)
             entry.failed != null -> MiloBubble(entry.failed!!)
             turn == null -> Thinking(entry.deep, changing = entry.revises != null)
             turn.blocked != null -> BlockedView(entry, turn.blocked!!, turn, actions)
@@ -234,6 +247,7 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
     }
 
     if (turn.pending.isNotEmpty()) PendingView(entry, turn, actions)
+    if (turn.choices.isNotEmpty()) ChoiceView(entry, turn, actions)
 
     // When nothing was accepted the reply already carries the reasons.
     val replyHasReasons = turn.applied.isEmpty() && turn.pending.isEmpty()
@@ -247,6 +261,110 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
     // Answered from the findings alone: say where, as plainly as the badge would.
     // Made here rather than by a model: say where, as plainly as the badge would.
     turn.localNote?.let { Muted(it) }
+}
+
+/**
+ * A question Milo asked because a target was not clear: one small button per option and
+ * "None of these". A tap applies exactly that option, with Undo, and settles the card.
+ */
+@Composable
+private fun ChoiceView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        turn.choices.forEach { choice ->
+            Text(choice.question, style = MellowTheme.type.rowTitle)
+            when (entry.choice) {
+                Resolution.OPEN -> {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        choice.options.forEach { option -> SmallPillButton(option.title, { actions.onChoose(entry, option) }, filled = false) }
+                    }
+                    if (choice.more > 0) Muted("Or say the name of another one.")
+                }
+                Resolution.ADDED -> {
+                    val picked = choice.options.firstOrNull { it.title == entry.choicePicked }
+                    if (picked != null) DoneLine(picked.action.summary, struck = entry.choiceUndone)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        when {
+                            entry.choiceUndone -> Muted("Undone. Nothing from this is left.")
+                            picked == null -> Muted("Answered below.")
+                            entry.choiceBatchId != null -> TextLink("Undo", { actions.onUndoChoice(entry) }, color = MellowColors.Sage)
+                        }
+                    }
+                }
+                Resolution.DISMISSED -> Muted("Left as it was.")
+            }
+        }
+        if (entry.choice == Resolution.OPEN) TextLink("None of these", { actions.onDismissChoice(entry) })
+    }
+}
+
+/**
+ * An exchange reopened from the history, shown as it happened: what was changed and whether it
+ * was undone, what was proposed and what became of it, the findings and logs. Undo is offered
+ * only while the stored batch can still be undone; an unanswered proposal is not offered again.
+ */
+@Composable
+private fun StoredView(entry: MiloEntry, record: ChatRecord, actions: EntryActions) {
+    MiloBubble(record.reply)
+    if (record.logs.isNotEmpty()) LogsCard(record.logs)
+    if (record.findings.isNotEmpty()) {
+        FindingsCard(
+            record.findings,
+            proposed = entry.proposedChanges,
+            title = if (record.lookBack == LookBackKind.RUNDOWN) "Each item" else "What your logs show",
+            onChange = { actions.onSuggestedChange(entry, it) }
+        )
+    }
+    if (record.changes.isNotEmpty()) {
+        val undone = entry.undone || record.outcome == ChatOutcome.UNDONE
+        Well {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                record.changes.forEach { DoneLine(it, struck = undone) }
+                val batch = record.undoBatchId
+                when {
+                    undone -> Muted("Undone. Nothing from this is left.")
+                    batch != null && actions.canUndo(batch) -> TextLink("Undo", { actions.onUndoStored(entry) }, color = MellowColors.Sage)
+                }
+            }
+        }
+    }
+    if (record.proposed.isNotEmpty()) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text("Milo suggested", style = MellowTheme.type.label)
+            record.proposed.forEach { DoneLineQuiet(it) }
+            Muted(
+                when (record.outcome) {
+                    ChatOutcome.ADDED -> "You added this."
+                    ChatOutcome.UNDONE -> "Added, then undone."
+                    ChatOutcome.DISMISSED -> "Not added."
+                    else -> "Not applied. Ask again to see it fresh."
+                }
+            )
+        }
+    }
+    val asked = record.asked
+    if (asked != null) {
+        Column(
+            Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Text(asked, style = MellowTheme.type.rowTitle)
+            if (record.askedOptions.isNotEmpty()) Muted("Options: " + record.askedOptions.joinToString(", "))
+            Muted(
+                when {
+                    record.picked != null -> "You picked ${record.picked}."
+                    record.outcome == ChatOutcome.DISMISSED -> "None of these. Nothing was changed."
+                    else -> "Not answered. Nothing was changed."
+                }
+            )
+        }
+    }
+    record.model?.let { Muted(it) }
 }
 
 /** The logs a "show my logs" question asked for, in the same quiet card, grouped by day. */

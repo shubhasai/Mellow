@@ -39,7 +39,9 @@ sealed interface Route {
         val targetId: String? = null,
         val prefill: String? = null,
         val deep: Boolean = false,
-        val startVoice: Boolean = false
+        val startVoice: Boolean = false,
+        /** A past exchange to reopen, with its conversation around it. */
+        val openRecordId: String? = null
     ) : Route
 
     /** Past conversations with Milo kept on this device: one task's, or all of them. */

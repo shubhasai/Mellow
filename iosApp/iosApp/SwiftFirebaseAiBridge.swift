@@ -184,6 +184,10 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
     health.read(days: Int(days), onDone: onDone)
   }
 
+  func healthAvailable() -> Bool {
+    health.available
+  }
+
   func scheduleReminders(json: String, onDone: @escaping (String) -> Void) {
     reminders.schedule(json: json, onDone: onDone)
   }

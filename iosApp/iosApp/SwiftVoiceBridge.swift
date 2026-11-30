@@ -13,6 +13,10 @@ final class SwiftVoiceBridge {
   private var latest = ""
   /// Counts recordings, so a late fallback from one cannot end the next.
   private var session = 0
+  /// Bumped on every new word; a pause check only acts if nothing was heard since it was set.
+  private var heard = 0
+  /// How long a pause after speech ends the recording, so the message goes without a tap.
+  private let pauseToFinish: TimeInterval = 1.8
 
   /// Callbacks arrive on the main thread. `onDone` fires exactly once with (text, error).
   func start(onPartial: @escaping (String) -> Void, onDone: @escaping (String?, String?) -> Void) {
@@ -92,7 +96,11 @@ final class SwiftVoiceBridge {
         DispatchQueue.main.async {
           guard let self, self.onDone != nil else { return }
           if let result {
-            self.latest = result.bestTranscription.formattedString
+            let text = result.bestTranscription.formattedString
+            if text != self.latest {
+              self.latest = text
+              self.finishAfterPause()
+            }
             onPartial(self.latest)
             if result.isFinal { self.finish(text: self.latest, error: nil) }
           } else if let error {
@@ -107,6 +115,18 @@ final class SwiftVoiceBridge {
       }
     } catch {
       finish(text: nil, error: "Could not start the microphone: \(error.localizedDescription)")
+    }
+  }
+
+  /// Ends the recording once the speaker has been quiet for `pauseToFinish`. Only starts
+  /// counting after something was heard, so a slow start is not cut off.
+  private func finishAfterPause() {
+    heard += 1
+    let mark = heard
+    let recording = session
+    DispatchQueue.main.asyncAfter(deadline: .now() + pauseToFinish) {
+      guard self.onDone != nil, self.session == recording, self.heard == mark, !self.latest.isEmpty else { return }
+      self.stop()
     }
   }
 

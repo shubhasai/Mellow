@@ -129,7 +129,8 @@ internal object TargetCopy {
     internal enum class LeafKind { CHECK, SLOTS, SETS, LATEST, HEALTH, COUNTED }
 
     internal fun leafKind(t: Target, ev: TargetEvaluator): LeafKind = when {
-        t.dataSource != DataSource.MANUAL && ev.logsFor(t.id).isNotEmpty() -> LeafKind.HEALTH
+        // A connected task never offers a way to add by hand, whether or not readings have come in yet.
+        t.dataSource != DataSource.MANUAL -> LeafKind.HEALTH
         hasMetrics(t, ev) -> LeafKind.SETS
         t.aggregation == Aggregation.LATEST -> LeafKind.LATEST
         usesSlots(t, ev) -> LeafKind.SLOTS
