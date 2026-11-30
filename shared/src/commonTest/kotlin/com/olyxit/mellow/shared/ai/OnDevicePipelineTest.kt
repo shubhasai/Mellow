@@ -272,7 +272,11 @@ class OnDevicePipelineTest {
 
         // Everything dropped: said plainly, nothing claimed.
         val none = Bridge("LOG") { """{"mentions":["meditated"],"actions":[{"type":"ADD_LOG","ref":"meditation","value":10}],"reply":"Logged it."}""" }
-        assertEquals("No task matches “meditated”, so it was not logged.", milo(seeded(), none).send("meditated for 10 minutes").reply)
+        // Nothing else happened, so the one thing with no task is offered as a new task, not added.
+        val offered = milo(seeded(), none).send("meditated for 10 minutes")
+        assertEquals("No task matches “meditated”, so nothing was logged. Add it as a task?", offered.reply)
+        assertTrue(offered.applied.isEmpty())
+        assertEquals(listOf("Create “Meditated”"), offered.pending.map { it.summary })
         val silent = Bridge("LOG") { """{"actions":[],"reply":"Done."}""" }
         assertEquals("I couldn't match “la la la” to one of your tasks, so nothing was logged.", milo(seeded(), silent).send("la la la").reply)
     }
@@ -329,7 +333,7 @@ class OnDevicePipelineTest {
         val unsure = milo(seeded(), odd).send("the uh okay")
         assertTrue(unsure.applied.isEmpty())
         assertEquals(1, unsure.pending.size)
-        assertEquals("Here is the change. Nothing is saved until you say yes.", unsure.reply)
+        assertEquals("Here is the task. Nothing is saved until you say yes.", unsure.reply)
     }
 
     @Test

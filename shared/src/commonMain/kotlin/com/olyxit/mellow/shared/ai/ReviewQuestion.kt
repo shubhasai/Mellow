@@ -261,6 +261,57 @@ object ReviewQuestion {
         }
     }
 
+    /**
+     * A request to build a plan of several steps: "build me a plan for …", "make a 13-week
+     * interview plan", "13-week plan, 14 questions a week", "I need a study plan", "plan for my
+     * exams", or the "Build a plan with Milo" row's own words typed in. Plan Builder's job, not
+     * the small model's. Conservative: a single task ("remind me to …", "add a habit to …"), a
+     * statement ("I plan to go to the gym today", "I finished my study plan") and a question about
+     * a plan that exists ("what's the plan today", "show my 13 week plan") are not.
+     */
+    fun planRequest(message: String): Boolean {
+        val text = normalise(message).replace("?", " ").replace(Regex("\\s+"), " ").trim()
+        if (text.isEmpty()) return false
+        val words = meaningful(text)
+        val core = words.joinToString(" ")
+        if (core.startsWith("build a plan with milo")) return true
+        if (PLAN_BUILD.containsMatchIn(text) || PLAN_WANT.containsMatchIn(text)) return true
+        // What follows only names a plan, so a question about one or a statement is not a request.
+        val first = words.firstOrNull() ?: return false
+        if (first in PLAN_QUESTION_STARTS || first in STATEMENT_STARTS || first in setOf("my", "our")) return false
+        if (Regex("^(a |me a |new |a new )?plan (for|to) ").containsMatchIn("$core ")) return true
+        return PLAN_SPAN.containsMatchIn(text) || PLAN_KIND.containsMatchIn(text)
+    }
+
+    private const val PLAN_NOUN = "(plan|plans|program|programme|roadmap|routine)"
+    /** Words between a build verb and the plan that point at one that exists ("make the plan shorter"). */
+    private const val PLAN_GAP = "(?:(?!(?:the|my|this|that|your|our|it|its) )[\\p{L}\\p{N}']+ ){0,4}?"
+
+    /** "Build me a plan", "make a 12 week reading plan", "draft a new routine", "come up with a plan". */
+    private val PLAN_BUILD = Regex(
+        "\\b(build|make|create|draft|design|write|prepare|generate|put together|come up with|set up|give) " +
+            "(me |us )?(a |an |some |a new |new )$PLAN_GAP$PLAN_NOUN\\b"
+    )
+
+    /** "I need a plan for …", "we'd like a study plan". */
+    private val PLAN_WANT = Regex("\\b(need|want|would like|d like) (a |an |some |a new |new )$PLAN_GAP$PLAN_NOUN (for|to)\\b|" +
+        "\\b(need|want|would like|d like) (a |an |a new |new )$PLAN_GAP$PLAN_NOUN$")
+
+    /** "13 week interview plan", "a 30 day programme": a plan that runs for a span. */
+    private val PLAN_SPAN = Regex(
+        "\\b(\\d+|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) (week|month|day|wk)s? " +
+            "([\\p{L}\\p{N}']+ ){0,3}?(plan|program|programme|schedule|roadmap|routine)\\b"
+    )
+
+    /** "Study plan", "training programme": kinds of plan named by what they are for, in general words. */
+    private val PLAN_KIND = Regex("\\b(study|training|learning|practice|revision) (plan|program|programme|schedule|roadmap)\\b")
+
+    private val PLAN_QUESTION_STARTS = setOf(
+        "what", "whats", "what's", "which", "when", "where", "why", "who", "how", "is", "are", "was", "were", "do", "does",
+        "did", "show", "tell", "list", "see", "check", "open", "view", "delete", "remove", "pause", "skip", "rename", "change",
+        "edit", "update", "move", "archive", "resume", "log", "mark", "tick", "finished", "done", "completed", "kya", "mera", "meri"
+    )
+
     /** True when the message, past greetings, opens with a change or log verb. */
     internal fun isInstruction(text: String, allowLog: Boolean = false): Boolean {
         val first = meaningful(text).firstOrNull() ?: return false

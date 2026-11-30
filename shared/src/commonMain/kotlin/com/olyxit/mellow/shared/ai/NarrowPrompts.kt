@@ -118,18 +118,22 @@ object NarrowPrompts {
         .replace("{{LANG}}", ReplyLanguage.of(message).hint)
         .replace("{{MSG}}", message.trim())
 
+    /**
+     * Examples instead of rules: with "if they ask who you are, say you are Milo" a small model
+     * introduced itself in reply to anything, and "say you are welcome" came back as "I am welcome".
+     */
     private val CHAT = """
-        You are Milo, a calm assistant inside Mellow, an app for tracking habits, tasks, goals, spending and health.
-        What you can do for the user: log what they did ("spent 40 on lunch", "took my 8am tablet"), tell them what is left today and how their tasks are going, show their logs, add new tasks and habits, and change, pause or reschedule existing ones.
-        Write a short, warm reply to the message below, one or two sentences.
-        - {{LANG}}
-        - Answer what the message says. For thanks, say you are welcome. For good night or bye, wish them well.
-        - If they ask what you can do, name two or three of the things above.
-        - If they ask who you are or who made you, say you are Milo, the assistant in Mellow, and nothing more about yourself.
-        - If they ask you to use a language, agree in that language.
-        - If the message is unclear, say you did not catch it and suggest one thing they could say.
-        - Do not say you logged or changed anything. No emoji. No exclamation marks.
-        Message: {{MSG}}
+        You are Milo, a calm assistant in Mellow, an app for habits, tasks and spending. Milo can log what the user did, tell them what is left today, and add or change their tasks.
+        Write a short, kind reply to the user's message, one or two sentences, that answers only what the message says. {{LANG}} No emoji. No exclamation marks. Never say you logged or changed anything.
+        Examples of good replies:
+        "hi" -> "Hello. What would you like to do today?"
+        "thanks" -> "You're welcome."
+        "bye" -> "Take care. See you soon."
+        "I had a long day" -> "That sounds tiring. I hope you can rest this evening."
+        "what can you do" -> "I can log what you did, tell you what is left today, and add or change your tasks."
+        "who are you" or "who made you" -> "I'm Milo, the assistant in Mellow."
+        "asdf" -> "I didn't catch that. You could say something like spent 40 on lunch."
+        Message: "{{MSG}}"
         Reply:
     """.trimIndent()
 
@@ -480,6 +484,57 @@ internal object TurnVerifier {
         return out.trim()
     }
 
+    /**
+     * A chat reply after [cleanReply], without the lines a small model adds that the message did
+     * not ask for: a sentence that only introduces Milo ("I'm Milo, the assistant in Mellow."),
+     * "I am welcome", and a "You're welcome" or a closing "Thank you." when nobody was thanking
+     * anyone. A thank-you from the user is answered with "You're welcome." A sentence is only
+     * dropped while another one remains.
+     */
+    fun tidyChat(reply: String, message: String): String {
+        val text = message.lowercase().replace('’', '\'')
+        val asksAboutMilo = ABOUT_MILO.containsMatchIn(text)
+        val thanked = THANKS.containsMatchIn(text)
+        val sentences = reply.split(Regex("(?<=[.?।])\\s+")).map { it.trim() }.filter { it.isNotEmpty() }.toMutableList()
+        fun plain(s: String) = s.lowercase().replace('’', '\'').trim().trimEnd('.', '?', ' ')
+        fun dropWhere(test: (String) -> Boolean) {
+            val keep = sentences.filterNot { test(plain(it)) }
+            if (keep.isNotEmpty()) { sentences.clear(); sentences += keep }
+        }
+        if (!asksAboutMilo) dropWhere { SELF_INTRO.matches(it) }
+        // "I am welcome": the thanks rule taken the wrong way round.
+        if (thanked) {
+            for (i in sentences.indices) if (MISSPOKEN_WELCOME.matches(plain(sentences[i]))) sentences[i] = "You're welcome."
+        } else {
+            dropWhere { MISSPOKEN_WELCOME.matches(it) || YOURE_WELCOME.matches(it) }
+        }
+        // A closing "Thank you." answers nothing the user said; a thank-you is met with "You're welcome."
+        val last = sentences.lastOrNull()
+        if (last != null && BARE_THANKS.matches(plain(last)) && sentences.size > 1) {
+            sentences.removeAt(sentences.lastIndex)
+            if (thanked && sentences.none { YOURE_WELCOME.matches(plain(it)) }) sentences += "You're welcome."
+        } else if (last != null && thanked && sentences.size == 1 && BARE_THANKS.matches(plain(last))) {
+            sentences[0] = "You're welcome."
+        }
+        return sentences.distinctBy { it.lowercase() }.joinToString(" ")
+    }
+
+    /** A question about Milo itself, where an introduction is the answer. */
+    private val ABOUT_MILO = Regex(
+        "\\b(who|what) (are|r) (you|u)\\b|\\bwho (made|built|created|designed) (you|u)\\b|\\byour name\\b|\\bintroduce yourself\\b|" +
+            "\\babout yourself\\b|\\b(who|what) is milo\\b|\\bwhat can (you|u) do\\b|\\bwhat do (you|u) do\\b|\\bkaun (ho|hai|hain)\\b|" +
+            "\\bnaam\\b|\\bkya kar sakte\\b|\\bkya kya kar\\b"
+    )
+    private val THANKS = Regex("\\b(thanks|thank you|thank u|thankyou|thx|ty|cheers|shukriya|dhanyavaad|dhanyawad)\\b")
+    /** "I'm Milo.", "Hi there, I am Milo, the assistant in Mellow.", "Main Milo hoon." and nothing else. */
+    private val SELF_INTRO = Regex(
+        "^((hello|hi|hey|hi there|hello there|namaste)[,.]? )?(i'm|i am|im|main|mai) milo" +
+            "(,? (the|your|a) (calm )?assistant (in|inside|for|of) mellow)?( hoon| hun)?"
+    )
+    private val MISSPOKEN_WELCOME = Regex("^(i am|i'm|im) (very |most )?welcome\\b.*")
+    private val YOURE_WELCOME = Regex("^(you're|you are|youre) (very |most )?welcome")
+    private val BARE_THANKS = Regex("^(thank you|thanks)( so much| very much)?")
+
     private fun codePointAt(s: String, i: Int): Int {
         val c = s[i]
         if (c.isHighSurrogate() && i + 1 < s.length && s[i + 1].isLowSurrogate()) {
@@ -793,19 +848,51 @@ internal object TurnVerifier {
         return !(t.targetValue == 1.0 && t.trackingMode == TrackingMode.REACH_TARGET)
     }
 
+    /** True when the message asks for something to come round again ("every day", "weekly"). */
+    fun repeats(message: String): Boolean = REPEATS.containsMatchIn(message)
+
+    /**
+     * The one day a message names, as days from today: 0 today, 1 tomorrow, 2 the day after.
+     * Null when it names none, or asks for a repeat.
+     */
+    fun oneDay(message: String): Int? = when {
+        repeats(message) -> null
+        DAY_AFTER.containsMatchIn(message) -> 2
+        TOMORROW.containsMatchIn(message) -> 1
+        TODAY.containsMatchIn(message) -> 0
+        else -> null
+    }
+
+    /**
+     * A title for something the user has or did that no task matches, from the mention in their
+     * words: "I have my chemistry lab today" becomes "Chemistry lab". Leading "I have (my)", "my",
+     * "a", "the" and the like go, as do day words and clock times at the end. Null when fewer
+     * than three letters are left, or it is too long to be a name.
+     */
+    fun offerTitle(mention: String): String? {
+        var t = " " + withoutTimes(mention).lowercase().replace('’', '\'').replace(Regex("[^\\p{L}\\p{N}' ]"), " ").replace(Regex("\\s+"), " ").trim() + " "
+        val original = withoutTimes(mention).replace(Regex("[^\\p{L}\\p{N}' ]"), " ").replace(Regex("\\s+"), " ").trim()
+        repeat(4) {
+            t = t.replace(LEADING_HAVE, " ").replace(TRAILING_DAY, " ").replace(Regex("\\s+"), " ")
+        }
+        val core = t.trim()
+        if (core.count { it.isLetter() } < 3 || core.split(' ').size > 6) return null
+        // The user's own spelling where it can be found, in sentence case.
+        val start = original.lowercase().indexOf(core)
+        val words = if (start >= 0) original.substring(start, start + core.length) else core
+        return words.replaceFirstChar { it.uppercase() }
+    }
+
+    private val LEADING_HAVE = Regex("^ (i have got|i've got|ive got|i have|i've|ive|i got|i had|i|my|a|an|the|got|have) ")
+    private val TRAILING_DAY = Regex(" (today|tonight|tomorrow|this morning|this afternoon|this evening|day after tomorrow|now|at|on) $")
+
     private fun verifyCreate(
         a: AiActionDto, aliases: Map<String, String>, draftRefs: Set<String>, said: Set<Double>, saidTimes: Set<Int>, message: String
     ): AiActionDto {
         val d0 = a.draft ?: return a
         // "Remind me at 9 pm tomorrow" names one day. A small model tends to make that a daily
         // habit starting today; unless the message asks for a repeat, it is once, on that day.
-        val oneDay = when {
-            REPEATS.containsMatchIn(message) -> null
-            DAY_AFTER.containsMatchIn(message) -> 2
-            TOMORROW.containsMatchIn(message) -> 1
-            TODAY.containsMatchIn(message) -> 0
-            else -> null
-        }
+        val oneDay = oneDay(message)
         val d = if (oneDay == null) d0 else d0.copy(
             recurrenceType = RecurrenceType.ONCE, interval = null, daysOfWeek = emptyList(), daysOfMonth = emptyList(),
             startDayOffset = oneDay.takeIf { it != 0 }

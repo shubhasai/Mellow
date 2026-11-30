@@ -37,7 +37,7 @@ No login is needed.
 | "What's left today" | A **Left today** card worked out from your data, with no model call |
 | "How am I doing?" | Findings from your logs, worked out on the device |
 | "Lab today" | A draft that waits for a tap; a vague phrase never creates a task by itself |
-| **Build a plan with Milo**, e.g. "13-week interview plan, 14 questions a week" | With **Ask each time**, a card shows what would be sent before anything goes to the cloud |
+| Tap the **Build a plan with Milo** row, then type "13-week interview plan, 14 questions a week" | With **Ask each time**, a card shows what would be sent before anything goes to the cloud |
 | **Menu → Settings → Milo → Never, on-device only** | Every turn is locked to the device |
 
 Every reply carries a badge that says where it ran: **On-device · Apple Intelligence**, **On-device · Gemini Nano**, **Cloud**, **Cloud · fallback** or **Cloud · deep**. The badge is read from what the SDK reports, not from what was planned.
@@ -297,9 +297,9 @@ git clone https://github.com/shubhasai/Mellow.git
 ./gradlew :shared:jvmTest :server:test :composeApp:testDebugUnitTest
 ```
 
-That runs 249 unit tests (215 shared, 24 server, 10 Android). They need no Firebase project, no device and no network: the model is replaced by a fake bridge.
+That runs 263 unit tests (229 shared, 24 server, 10 Android). They need no Firebase project, no device and no network: the model is replaced by a fake bridge.
 
-The tests that cover the on-device pipeline are in [OnDevicePipelineTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/OnDevicePipelineTest.kt) and [LeftTodayTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/LeftTodayTest.kt).
+The tests that cover the on-device pipeline are in [OnDevicePipelineTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/OnDevicePipelineTest.kt), [TypedPlanAndOfferTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/TypedPlanAndOfferTest.kt) and [LeftTodayTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/LeftTodayTest.kt).
 
 ### 2. Add Firebase configuration
 
