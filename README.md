@@ -297,9 +297,9 @@ git clone https://github.com/shubhasai/Mellow.git
 ./gradlew :shared:jvmTest :server:test :composeApp:testDebugUnitTest
 ```
 
-That runs 249 unit tests (215 shared, 24 server, 10 Android). They need no Firebase project, no device and no network: the model is replaced by a fake bridge.
+That runs 263 unit tests (229 shared, 24 server, 10 Android). They need no Firebase project, no device and no network: the model is replaced by a fake bridge.
 
-The tests that cover the on-device pipeline are in [OnDevicePipelineTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/OnDevicePipelineTest.kt) and [LeftTodayTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/LeftTodayTest.kt).
+The tests that cover the on-device pipeline are in [OnDevicePipelineTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/OnDevicePipelineTest.kt) , [TypedPlanAndOfferTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/TypedPlanAndOfferTest.kt) and [LeftTodayTest.kt](shared/src/commonTest/kotlin/com/olyxit/mellow/shared/ai/LeftTodayTest.kt).
 
 ### 2. Add Firebase configuration
 
