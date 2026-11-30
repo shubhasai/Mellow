@@ -19,7 +19,6 @@ import com.olyxit.mellow.shared.store.InMemorySnapshotStorage
 import com.olyxit.mellow.shared.store.SnapshotStorage
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.lang.ref.WeakReference
 import java.net.HttpURLConnection
 import java.net.URL
 import kotlin.math.max
@@ -31,7 +30,7 @@ private const val TAG = "MellowMedia"
 
 /** The system photo picker. It needs no permission: the user hands over one photo. */
 object AndroidPhotoPicker {
-    private var launcherRef = WeakReference<ActivityResultLauncher<PickVisualMediaRequest>>(null)
+    private var launcherRef = ScreenLauncher<PickVisualMediaRequest>()
     private var pending: CompletableDeferred<Uri?>? = null
 
     /** Must run in the activity's onCreate (before it starts), as activity results require. */
@@ -40,7 +39,7 @@ object AndroidPhotoPicker {
             pending?.complete(uri)
             pending = null
         }
-        launcherRef = WeakReference(launcher)
+        launcherRef.set(activity, launcher)
     }
 
     suspend fun pick(context: Context?): PickedPhoto {

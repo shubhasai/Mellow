@@ -8,7 +8,6 @@ import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.result.ActivityResultLauncher
 import androidx.activity.result.contract.ActivityResultContracts
-import java.lang.ref.WeakReference
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
@@ -18,7 +17,7 @@ import kotlinx.coroutines.suspendCancellableCoroutine
  */
 object AndroidPermissions {
     private val main = Handler(Looper.getMainLooper())
-    private var launcherRef = WeakReference<ActivityResultLauncher<String>>(null)
+    private var launcherRef = ScreenLauncher<String>()
     private val waiting = ArrayDeque<Pair<String, (Boolean) -> Unit>>()
     private var current: ((Boolean) -> Unit)? = null
 
@@ -30,7 +29,7 @@ object AndroidPermissions {
             done?.invoke(granted)
             next()
         }
-        launcherRef = WeakReference(launcher)
+        launcherRef.set(activity, launcher)
         // A request left over from a screen that was closed would otherwise block the queue.
         current?.invoke(false)
         current = null

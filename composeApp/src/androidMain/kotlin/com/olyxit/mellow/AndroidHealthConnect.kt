@@ -21,7 +21,6 @@ import androidx.health.connect.client.time.TimeRangeFilter
 import com.olyxit.mellow.shared.connect.HealthRead
 import com.olyxit.mellow.shared.connect.HealthSample
 import com.olyxit.mellow.shared.model.DataSource
-import java.lang.ref.WeakReference
 import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
@@ -54,7 +53,7 @@ object AndroidHealthConnect {
 
     private val names = mapOf(STEPS to "steps", CALORIES to "active calories", SLEEP to "sleep", WEIGHT to "weight")
 
-    private var launcherRef = WeakReference<ActivityResultLauncher<Set<String>>>(null)
+    private var launcherRef = ScreenLauncher<Set<String>>()
     private var pending: CompletableDeferred<Set<String>>? = null
 
     /** Must run in the activity's onCreate (before it starts), as activity results require. */
@@ -63,7 +62,7 @@ object AndroidHealthConnect {
             pending?.complete(granted)
             pending = null
         }
-        launcherRef = WeakReference(launcher)
+        launcherRef.set(activity, launcher)
     }
 
     private fun status(context: Context): Int =
