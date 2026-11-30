@@ -69,6 +69,8 @@ class AndroidFirebaseAiBridge : InferenceBridge {
         private const val TAG = "MellowAi"
         private const val GENERATE_TIMEOUT_MS = 60_000L
         private const val CLOUD_TIMEOUT_MS = 180_000L
+        private const val PLAIN_OUTPUT_TOKENS = 256
+        private const val JSON_OUTPUT_TOKENS = 512
 
         private val models = HashMap<String, GenerativeModel>()
 
@@ -93,7 +95,12 @@ class AndroidFirebaseAiBridge : InferenceBridge {
                         if (!plainText) responseMimeType = "application/json"
                         if (level != null) thinkingConfig = thinkingConfig { thinkingLevel = level }
                     },
-                    onDeviceConfig = OnDeviceConfig(mode = sdkMode)
+                    // Without a limit Gemini Nano falls back to a short default reply length and
+                    // stops mid-sentence. JSON replies carry actions, so they get more room.
+                    onDeviceConfig = OnDeviceConfig(
+                        mode = sdkMode,
+                        maxOutputTokens = if (plainText) PLAIN_OUTPUT_TOKENS else JSON_OUTPUT_TOKENS
+                    )
                 )
             }
         }

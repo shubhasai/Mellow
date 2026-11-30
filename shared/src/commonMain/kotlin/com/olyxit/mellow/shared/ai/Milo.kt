@@ -510,9 +510,12 @@ class Milo(
             }
             if (asks.isEmpty()) p else p.copy(choices = p.choices + asks)
         }
-        // A new task named in words the user never wrote waits for a tap instead of landing.
+        // A new task named in words the user never wrote waits for a tap instead of landing. So
+        // does one the message never asked for in so many words: a misheard "left today" must
+        // not quietly become a task called "Lab today".
         val plan = if (intent != TurnIntent.NEW) planned else {
-            val (sure, unsure) = planned.auto.partition { p -> p.targetWrites.all { TurnVerifier.grounded(it.title, message) } }
+            val asked = ASKS_FOR_NEW.containsMatchIn(message.lowercase())
+            val (sure, unsure) = planned.auto.partition { p -> asked && p.targetWrites.all { TurnVerifier.grounded(it.title, message) } }
             planned.copy(auto = sure, pending = unsure.map { it.copy(tier = RiskTier.PREVIEW) } + planned.pending)
         }
         val batch = executor.apply(plan.auto, at)
@@ -1063,6 +1066,12 @@ class Milo(
         const val SET_ASIDE_LABEL = "On this device · from your logs (cloud reply set aside)"
 
         /** Shown under a reply made here. */
+        /** Words that ask for something new to be kept, in English or romanised Hindi. */
+        private val ASKS_FOR_NEW = Regex(
+            "\\b(add|create|new|track|tracking|start|begin|remind|reminder|set up|setup|make|schedule|plan to|want to|need to|" +
+                "going to|habit|goal|every|each|daily|weekly|monthly|roz|har|banao|bana do|shuru|yaad)\\b"
+        )
+
         const val LOCAL_NOTE = "Worked out on this device from your logs. Nothing was sent."
         const val SET_ASIDE_NOTE = "Worked out on this device from your logs. The cloud reply did not quote them, so it was set aside."
 

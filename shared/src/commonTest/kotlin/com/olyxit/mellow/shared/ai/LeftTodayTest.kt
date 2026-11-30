@@ -208,4 +208,29 @@ class LeftTodayTest {
         assertEquals(2, bridge.calls)
         assertTrue(turn.lookBack != LookBackKind.TODAY)
     }
+
+    @Test
+    fun aWeeklyPlan_isNotLeft_onceTodaysPartIsDone() {
+        fun plan(logs: List<com.olyxit.mellow.shared.model.TargetLog>): LocalStore {
+            val s = LocalStore(InMemorySnapshotStorage())
+            s.replaceAll(
+                listOf(
+                    target("gym", "2026-11-02", mode = TrackingMode.REACH_TARGET, rollup = com.olyxit.mellow.shared.model.RollupMode.COMPLETED_CHILDREN, value = 4.0, type = RecurrenceType.WEEKLY)
+                        .copy(title = "Gym Plan", unit = "days", sortOrder = 1),
+                    target("legs", "2026-11-02", parent = "gym", type = RecurrenceType.WEEKLY, daysOfWeek = setOf(kotlinx.datetime.DayOfWeek.MONDAY))
+                        .copy(title = "Leg Day", sortOrder = 2),
+                    target("push", "2026-11-02", parent = "gym", type = RecurrenceType.WEEKLY, daysOfWeek = setOf(kotlinx.datetime.DayOfWeek.WEDNESDAY))
+                        .copy(title = "Push Day", sortOrder = 3)
+                ),
+                logs
+            )
+            return s
+        }
+        fun left(s: LocalStore) = TodayPlan.rows(s.evaluator(), today)
+            .filter { it.counts && !it.done }.map { it.target.title }
+
+        // Monday 30 Nov: Leg Day is today's only part.
+        assertEquals(listOf("Gym Plan"), left(plan(emptyList())))
+        assertEquals(emptyList(), left(plan(listOf(log("legs", "2026-11-30")))))
+    }
 }

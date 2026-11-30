@@ -80,9 +80,13 @@ object TodayPlan {
         }
 
         fun group(t: Target, ev: EvaluationResult, dueKids: List<Pair<Target, EvaluationResult>>, context: String?) {
+            // A plan can run past today (four gym days a week). Once every part due today is
+            // done there is nothing left to do about it today, whatever the week still holds.
+            val partsDone = dueKids.isNotEmpty() && dueKids.all { (_, kev) -> isDone(kev.status) }
+            val done = isDone(ev.status) || partsDone
             rows += DayRow(
-                target = t, result = ev, slot = null, slotLogged = false, done = isDone(ev.status),
-                overdue = ev.isOverdue, counts = countsTowardsToday(t), isGroup = true, context = context, dueParts = dueKids
+                target = t, result = ev, slot = null, slotLogged = false, done = done,
+                overdue = ev.isOverdue && !done, counts = countsTowardsToday(t), isGroup = true, context = context, dueParts = dueKids
             )
         }
 

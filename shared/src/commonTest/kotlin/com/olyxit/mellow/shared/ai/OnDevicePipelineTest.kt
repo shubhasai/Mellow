@@ -391,4 +391,23 @@ class OnDevicePipelineTest {
         assertEquals(ReplyLanguage.HINDI, ReplyLanguage.of("आप क्या कर सकते हो"))
         assertTrue(NarrowPrompts.chat("Kya kya kar sakte ho").contains(ReplyLanguage.HINGLISH.hint))
     }
+
+    @Test
+    fun aNewTaskNobodyAskedFor_waitsForATap() = runTest {
+        // Heard on a phone: "left today" became "Lab today", was routed as NEW and created a task.
+        val store = seeded()
+        val before = snapshot(store)
+        val misheard = milo(store, Bridge("NEW") {
+            """{"mentions":["lab today"],"actions":[{"type":"CREATE_TARGET","draft":{"ref":"n1","title":"Lab today","trackingMode":"CHECKLIST","recurrenceType":"ONCE"}}],"reply":"Created Lab today."}"""
+        }).send("Lab today")
+        assertTrue(misheard.applied.isEmpty(), misheard.reply)
+        assertEquals(1, misheard.pending.size)
+        assertEquals(before, snapshot(store))
+
+        // Asked for in so many words, the same kind of task still lands straight away.
+        val asked = milo(store, Bridge("NEW") {
+            """{"mentions":["add lab visit"],"actions":[{"type":"CREATE_TARGET","draft":{"ref":"n1","title":"Lab visit","trackingMode":"CHECKLIST","recurrenceType":"ONCE"}}],"reply":"Added Lab visit."}"""
+        }).send("add a lab visit today")
+        assertEquals(1, asked.applied.size, asked.reply)
+    }
 }
