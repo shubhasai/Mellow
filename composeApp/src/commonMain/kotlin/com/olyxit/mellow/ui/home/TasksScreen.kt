@@ -25,6 +25,7 @@ import com.olyxit.mellow.ui.LocalAppState
 import com.olyxit.mellow.ui.components.CircleAction
 import com.olyxit.mellow.ui.components.CircleStyle
 import com.olyxit.mellow.ui.components.ListRow
+import com.olyxit.mellow.ui.components.MellowField
 import com.olyxit.mellow.ui.components.MellowIcons
 import com.olyxit.mellow.ui.components.Scene
 import com.olyxit.mellow.ui.components.SceneSheetScaffold
@@ -42,6 +43,15 @@ import kotlinx.datetime.LocalDate
 
 private data class TaskRow(val target: Target, val depth: Int, val parts: Int = 0)
 
+/** The words of a search, lower-cased. Empty when there is nothing to search for. */
+internal fun searchWords(query: String): List<String> = query.lowercase().split(' ', '\t', '\n', ',').filter { it.isNotBlank() }
+
+/** True when every word appears in the task's title, tags, unit or notes. */
+internal fun taskMatches(t: Target, words: List<String>): Boolean {
+    val text = (listOf(t.title, t.unit, t.details) + t.tags).joinToString(" ").lowercase()
+    return words.all { it in text }
+}
+
 /** Every target, grouped by Active / Paused / Archived; plans list their parts under them. */
 @Composable
 fun TasksScreen() {
@@ -55,6 +65,9 @@ fun TasksScreen() {
     // Depth-first, top-level targets first in sort order, each followed by its parts.
     // Parts stay folded away until their parent is opened with its arrow.
     var expanded by remember { mutableStateOf(setOf<String>()) }
+    var query by remember { mutableStateOf("") }
+    val words = searchWords(query)
+    val searching = words.isNotEmpty()
     val ordered = ArrayList<TaskRow>()
     fun walk(t: Target, depth: Int) {
         if (depth > 12) return
@@ -62,7 +75,15 @@ fun TasksScreen() {
         ordered += TaskRow(t, depth, kids.size)
         if (t.id in expanded) kids.forEach { walk(it, depth + 1) }
     }
-    all.filter { it.parentId == null || it.parentId !in ids }.forEach { walk(it, 0) }
+    if (searching) {
+        // A search looks at every task, parts included, and lists the matches flat: titles first.
+        val byTitle = all.filter { t -> words.all { it in t.title.lowercase() } }
+        val byRest = all.filter { it !in byTitle && taskMatches(it, words) }
+        (byTitle + byRest).forEach { ordered += TaskRow(it, 0) }
+    } else {
+        all.filter { it.parentId == null || it.parentId !in ids }.forEach { walk(it, 0) }
+    }
+    val byId = all.associateBy { it.id }
 
     val groups = listOf(
         "Active" to TargetStatus.ACTIVE,
@@ -79,7 +100,12 @@ fun TasksScreen() {
         ) {
             Column(Modifier.weight(1f)) {
                 val top = all.count { it.parentId == null || it.parentId !in ids }
-                Text(if (top == 1) "1 target" else "$top targets", style = MellowTheme.type.label)
+                val kicker = when {
+                    !searching -> if (top == 1) "1 target" else "$top targets"
+                    ordered.size == 1 -> "1 match"
+                    else -> "${ordered.size} matches"
+                }
+                Text(kicker, style = MellowTheme.type.label)
                 Text("Tasks", style = MellowTheme.type.headline)
             }
             SmallPillButton("New", onClick = { nav.push(Route.Create()) }, icon = MellowIcons.Plus, modifier = Modifier.padding(start = 12.dp, bottom = 4.dp))
@@ -87,6 +113,23 @@ fun TasksScreen() {
 
         if (all.isEmpty()) {
             Text("Nothing here yet. Add a target, or tell Milo what you want to keep up with.", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
+        } else {
+            MellowField(
+                value = query,
+                onValueChange = { query = it },
+                placeholder = "Search tasks",
+                modifier = Modifier.fillMaxWidth().padding(top = 8.dp),
+                trailing = {
+                    if (query.isEmpty()) {
+                        CircleAction(icon = MellowIcons.Search, style = CircleStyle.Plain, size = 32.dp, contentDescription = null)
+                    } else {
+                        CircleAction(icon = MellowIcons.Close, style = CircleStyle.Plain, size = 32.dp, contentDescription = "Clear the search", onClick = { query = "" })
+                    }
+                }
+            )
+            if (searching && ordered.isEmpty()) {
+                Text("No task matches \"${query.trim()}\".", style = MellowTheme.type.body.copy(color = MellowColors.Muted))
+            }
         }
 
         @Composable
@@ -98,7 +141,11 @@ fun TasksScreen() {
                 val indent = (row.depth - base).coerceIn(0, 2)
                 ListRow(
                     title = row.target.title,
-                    subtitle = stateLine(row.target, evaluator, today),
+                    // In a search a part says which plan it belongs to, since it is shown on its own.
+                    subtitle = listOfNotNull(
+                        if (searching) row.target.parentId?.let { byId[it]?.title }?.let { "In $it" } else null,
+                        stateLine(row.target, evaluator, today)
+                    ).joinToString(" · "),
                     titleStyle = if (indent > 0) MellowTheme.type.body.copy(color = MellowColors.Ink) else MellowTheme.type.rowTitle,
                     onClick = { nav.push(Route.Target(row.target.id)) },
                     leading = if (indent > 0) ({ Spacer(Modifier.width(16.dp * indent)) }) else null,

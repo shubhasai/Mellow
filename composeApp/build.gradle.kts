@@ -84,6 +84,28 @@ compose.resources {
     packageOfResClass = "com.olyxit.mellow.resources"
 }
 
+// Web only: Compose Multiplatform 1.12.2 fixes the on-screen keyboard never opening in Safari on
+// iOS 27 (YouTrack CMP-10825). Android and iOS stay on the catalog version, because 1.12 needs
+// Android Gradle plugin 9.1 and compileSdk 37 there. Remove this once the whole project moves up.
+val webComposeVersion = "1.12.2"
+// The drawing runtime the Compose plugin unpacks for the browser must be the one Compose
+// 1.12.2 was built against (see skiko in `:composeApp:dependencies --configuration wasmJsRuntimeClasspath`).
+val webSkikoVersion = "0.150.2"
+configurations.matching { it.name == "COMPOSE_SKIKO_JS_WASM_RUNTIME" }.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group == "org.jetbrains.skiko") useVersion(webSkikoVersion)
+    }
+}
+val catalogComposeVersion = libs.versions.compose.multiplatform.get()
+configurations.matching { it.name.startsWith("wasmJs") }.configureEach {
+    resolutionStrategy.eachDependency {
+        if (requested.group.startsWith("org.jetbrains.compose.") && requested.version == catalogComposeVersion) {
+            useVersion(webComposeVersion)
+            because("CMP-10825: software keyboard on iOS 27 Safari")
+        }
+    }
+}
+
 android {
     namespace = "com.olyxit.mellow"
     compileSdk = libs.versions.android.compileSdk.get().toInt()

@@ -937,4 +937,15 @@ class AiLayerTest {
         assertTrue(earlier.logs.first().date <= recent.logs.last().date)
         assertTrue(earlier.reply.contains(" before those, "), earlier.reply)
     }
+
+    @Test
+    fun aSlowOrDroppedCloudReplyIsNamedAsSuch() {
+        val busy = "The cloud model is busy and didn't answer in time. Nothing was changed. Try again in a moment."
+        assertEquals(busy, Milo.failureReply("[original: beyond::dependency::DEADLINE_EXCEEDED] Request deadline exceeded before prefill finished."))
+        assertEquals(busy, Milo.failureReply("The model did not answer within 180 seconds."))
+        assertEquals(busy, Milo.failureReply("Load failed"))
+        val other = "Milo couldn't get an answer just now. Nothing was changed. Try again in a moment."
+        assertEquals(other, Milo.failureReply("Unknown error"))
+        assertEquals(other, Milo.failureReply(null))
+    }
 }
