@@ -169,8 +169,18 @@ class Milo(
          */
         allowCloudOnce: Boolean = false
     ): MiloTurn {
-        // "40 on lunch" right after "I spent": read it as one message, "I spent 40 on lunch".
         val threadKey = if (scope == ChatScope.TARGET_SCOPED) "target:$targetId" else "global"
+        // A plan asked for in the chat is Plan Builder's job, exactly as if started from its row,
+        // with the same cloud consent. A user who keeps Milo on this device gets the on-device
+        // attempt, and is told that a fuller plan needs the cloud model.
+        val asksForPlan = !deep && revising.isEmpty() && ReviewQuestion.planRequest(message)
+        if (asksForPlan && !deviceOnly()) {
+            pendingVerbs.remove(threadKey)
+            return send(message, scope, targetId, deep = true, revising = revising, allowCloudOnce = allowCloudOnce)
+        }
+        val planNote = if (asksForPlan) planNeedsCloudNote() else null
+
+        // "40 on lunch" right after "I spent": read it as one message, "I spent 40 on lunch".
         val waiting = if (deep || revising.isNotEmpty()) null else pendingVerbs.remove(threadKey)
         if (waiting != null && completesVerb(message)) {
             return send("$waiting ${message.trim()}", scope, targetId, deep, revising, allowCloudOnce)
@@ -215,7 +225,7 @@ class Milo(
         // for that job, and check what comes back before anything is applied. The cloud model,
         // Plan Builder and draft changes keep the one full prompt below.
         if (!deep && revising.isEmpty() && mode != InferenceMode.ONLY_IN_CLOUD) {
-            return sendNarrow(message, scope, targetId, mode, decision, evaluator, today, at, historyKey, history)
+            return sendNarrow(message, scope, targetId, mode, decision, evaluator, today, at, historyKey, history, planNote)
         }
         val findings = lookBack?.findings.orEmpty()
         // The draft as it stands: later writes to the same target win, removed parts are gone.
@@ -334,6 +344,21 @@ class Milo(
         )
     }
 
+    /**
+     * True when this typed message will run as Plan Builder (deep, in the cloud, behind the usual
+     * consent), as if the user had started it from the "Build a plan with Milo" row. The screen
+     * asks this before sending, so the exchange is shown and kept as a plan turn.
+     */
+    fun startsPlan(message: String, deep: Boolean = false, revising: List<PlannedAction> = emptyList()): Boolean =
+        !deep && revising.isEmpty() && !deviceOnly() && ReviewQuestion.planRequest(message)
+
+    /** The user keeps Milo on this device: cloud switched off, or the "This device" model chosen. */
+    private fun deviceOnly(): Boolean = consent == CloudConsent.NEVER || modelChoice == ModelChoice.ON_DEVICE
+
+    private fun planNeedsCloudNote(): String =
+        if (consent == CloudConsent.NEVER) "A fuller plan needs the cloud model, which is switched off in Milo's settings."
+        else "A fuller plan needs the cloud model, and Milo is set to this device."
+
     private fun errorReply(e: InferenceException): String = when (e.kind) {
         InferenceException.Kind.ON_DEVICE_UNAVAILABLE ->
             "The on-device model isn't available right now, so nothing left your device. You can still log by hand."
@@ -372,8 +397,11 @@ class Milo(
         today: LocalDate,
         at: Instant,
         historyKey: String,
-        history: ArrayDeque<ChatTurn>
+        history: ArrayDeque<ChatTurn>,
+        /** Said after the reply: a plan was asked for, and this turn could only try it on the device. */
+        planNote: String? = null
     ): MiloTurn {
+        fun noted(reply: String) = if (planNote == null) reply else "$reply $planNote"
         val scopeId = targetId?.takeIf { scope == ChatScope.TARGET_SCOPED && evaluator.target(it) != null }
         val cloudModel = decision.cloudModel
         val thinking = config.cloudThinking.trim().uppercase().takeIf { it in THINKING_LEVELS }
@@ -394,8 +422,8 @@ class Milo(
                 TurnIntent.CHAT -> {
                     // A refusal or a slip here costs nothing: nothing can change on this path.
                     val answer = callOrNull { call(InferenceRequest(mode, cloudModel, NarrowPrompts.chat(message), thinking = thinking, plainText = true)) }
-                    val reply = TurnVerifier.cleanReply(answer?.text.orEmpty()).ifBlank { CHAT_FALLBACK }
-                    narrowTurn(message, reply, intent, sources, historyKey, history, at, raw, tokens, setAside = false)
+                    val reply = TurnVerifier.tidyChat(TurnVerifier.cleanReply(answer?.text.orEmpty()), message).ifBlank { CHAT_FALLBACK }
+                    narrowTurn(message, noted(reply), intent, sources, historyKey, history, at, raw, tokens, setAside = false)
                 }
                 TurnIntent.ASK -> {
                     val facts = AskFactsBuilder.build(evaluator, at.toLocalDateTime(timeZone), message, scopeId)
@@ -404,10 +432,10 @@ class Milo(
                     val words = TurnVerifier.cleanReply(answer?.text.orEmpty())
                     // A count or a time the facts do not give is a slip: say the facts instead.
                     val grounded = TurnVerifier.askGrounded(words, facts, message)
-                    narrowTurn(message, if (grounded) words else facts.fallback, intent, sources, historyKey, history, at, raw, tokens, setAside = !grounded)
+                    narrowTurn(message, noted(if (grounded) words else facts.fallback), intent, sources, historyKey, history, at, raw, tokens, setAside = !grounded)
                 }
                 TurnIntent.LOG, TurnIntent.NEW, TurnIntent.EDIT ->
-                    narrowAction(message, intent, scope, targetId, scopeId, mode, cloudModel, thinking, decision, evaluator, today, at, historyKey, history, ::call, sources, raw)
+                    narrowAction(message, intent, scope, targetId, scopeId, mode, cloudModel, thinking, decision, evaluator, today, at, historyKey, history, ::call, sources, raw, planNote)
                         .let { it.copy(estimatedPromptTokens = tokens) }
             }
         } catch (e: CancellationException) {
@@ -485,7 +513,8 @@ class Milo(
         history: ArrayDeque<ChatTurn>,
         call: suspend (InferenceRequest) -> InferenceResult,
         sources: List<InferenceSource>,
-        raw: CharSequence
+        raw: CharSequence,
+        planNote: String? = null
     ): MiloTurn {
         val prompt = if (intent == TurnIntent.LOG) {
             NarrowPrompts.log(evaluator, today, message, scopeId)
@@ -513,16 +542,22 @@ class Milo(
         // A new task named in words the user never wrote waits for a tap instead of landing. So
         // does one the message never asked for in so many words: a misheard "left today" must
         // not quietly become a task called "Lab today".
-        val plan = if (intent != TurnIntent.NEW) planned else {
+        var plan = if (intent != TurnIntent.NEW) planned else {
             val asked = ASKS_FOR_NEW.containsMatchIn(message.lowercase())
             val (sure, unsure) = planned.auto.partition { p -> asked && p.targetWrites.all { TurnVerifier.grounded(it.title, message) } }
             planned.copy(auto = sure, pending = unsure.map { it.copy(tier = RiskTier.PREVIEW) } + planned.pending)
         }
         val batch = executor.apply(plan.auto, at)
 
+        // What a LOG turn says, and the one thing it named that has no task, if that was all.
+        val logged = if (intent == TurnIntent.LOG) logReply(message, parsed.response.mentions, prompt.targetAliases.values, checked, plan, evaluator, today) else null
+        val offer = logged?.let { addOffer(message, it.missing, checked, plan, ctx) }
+        if (offer != null) plan = plan.copy(pending = listOf(offer.second))
+
         val clean = checked.intact && parsed.droppedActions == 0 && plan.rejected.isEmpty() && plan.choices.isEmpty()
-        val reply = when {
-            intent == TurnIntent.LOG -> logReply(message, parsed.response.mentions, prompt.targetAliases.values, checked, plan, evaluator, today)
+        val worded = when {
+            offer != null -> offer.first
+            logged != null -> logged.text
             plan.choices.isNotEmpty() -> questionText(plan.choices)
             plan.auto.isEmpty() && plan.pending.isEmpty() -> {
                 val reasons = plan.rejected.map { it.reason }.distinct().joinToString(" ")
@@ -541,10 +576,11 @@ class Milo(
                     if (done.all { it.action.type == AiActionType.CREATE_TARGET }) "Added " + done.joinToString(" and ") { "“${it.targetWrites.first().title}”" } + "."
                     else "Done: " + done.joinToString("; ") { a -> a.summary } + "."
                 },
-                plan.pending.takeIf { it.isNotEmpty() }?.let { "Here is the change. Nothing is saved until you say yes." },
+                plan.pending.takeIf { it.isNotEmpty() }?.let(::pendingSentence),
                 plan.rejected.map { it.reason }.distinct().takeIf { it.isNotEmpty() }?.joinToString(" ")
             ).joinToString(" ")
         }
+        val reply = if (planNote == null) worded else "$worded $planNote"
         // "How much?" for a log that had no amount: the next message with one completes it.
         if (checked.needAmount.isNotEmpty() && plan.auto.isEmpty() && plan.choices.isEmpty()) pendingVerbs[historyKey] = message.trim()
 
@@ -597,8 +633,9 @@ class Milo(
         plan: ActionPlan,
         evaluator: TargetEvaluator,
         today: LocalDate
-    ): String {
+    ): LogReplyText {
         val parts = ArrayList<String>()
+        var unmatched = emptyList<String>()
         if (plan.choices.isNotEmpty()) parts += questionText(plan.choices)
         val logs = plan.auto.filter { it.action.type in LOG_ACTIONS }
         if (logs.isNotEmpty()) parts += LogReply.describe(logs, store.evaluator(), today)
@@ -614,6 +651,7 @@ class Milo(
             val covered = landed.map { it.first } + asking
             val values = landed.map { it.second } + asking.map { null }
             val missing = TurnVerifier.unmatched(mentions, checked.outcomes, covered, values, message, evaluator, listed)
+            unmatched = missing
             if (missing.isNotEmpty()) {
                 val list = missing.joinToString(" or ") { "“$it”" }
                 parts += "No task matches $list, so ${if (missing.size == 1) "it was" else "they were"} not logged."
@@ -623,7 +661,46 @@ class Milo(
             val said = message.trim().takeIf { it.length <= 60 }?.let { " “$it”" } ?: " that"
             parts += "I couldn't match$said to one of your tasks, so nothing was logged."
         }
-        return parts.joinToString(" ")
+        return LogReplyText(parts.joinToString(" "), unmatched)
+    }
+
+    private class LogReplyText(val text: String, val missing: List<String>)
+
+    /**
+     * A LOG turn that only named one thing with no task ("I have my chemistry lab today"): offer
+     * to add it, once and as a simple tick, on the day the message names. One pending create, the
+     * usual card, nothing kept until the user taps. Null when anything else happened in the turn,
+     * or the mention gives no usable title. Returns the reply and the pending action.
+     */
+    private fun addOffer(message: String, missing: List<String>, checked: TurnVerifier.Verified, plan: ActionPlan, ctx: ExecContext): Pair<String, PlannedAction>? {
+        val mention = missing.singleOrNull() ?: return null
+        if (plan.auto.isNotEmpty() || plan.pending.isNotEmpty() || plan.choices.isNotEmpty() || plan.rejected.isNotEmpty()) return null
+        if (checked.needAmount.isNotEmpty() || checked.unsure.isNotEmpty() || TurnVerifier.repeats(message)) return null
+        val title = TurnVerifier.offerTitle(mention) ?: return null
+        // A clock time only when the message gives exactly one ("at 3" could be either).
+        val time = TurnVerifier.timesIn(message).singleOrNull()?.let { m ->
+            (m / 60).toString().padStart(2, '0') + ":" + (m % 60).toString().padStart(2, '0')
+        }
+        val draft = TargetDraft(
+            title = title,
+            trackingMode = TrackingMode.CHECKLIST,
+            recurrenceType = com.olyxit.mellow.shared.model.RecurrenceType.ONCE,
+            startDayOffset = TurnVerifier.oneDay(message)?.takeIf { it > 0 },
+            reminderTimes = listOfNotNull(time)
+        )
+        val planned = executor.plan(listOf(AiActionDto(AiActionType.CREATE_TARGET, draft = draft)), ctx).auto.singleOrNull() ?: return null
+        return "No task matches “$mention”, so nothing was logged. Add it as a task?" to planned.copy(tier = RiskTier.PREVIEW)
+    }
+
+    /** What a turn says over changes still waiting for a tap: a new task, a plan, or a change. */
+    private fun pendingSentence(pending: List<PlannedAction>): String {
+        val creates = pending.count { it.action.type == AiActionType.CREATE_TARGET }
+        val what = when {
+            creates == 0 || creates < pending.size -> "the change"
+            creates == 1 -> "the task"
+            else -> "the plan"
+        }
+        return "Here is $what. Nothing is saved until you say yes."
     }
 
     private fun questionText(choices: List<Choice>): String = choices.joinToString(" ") { c ->

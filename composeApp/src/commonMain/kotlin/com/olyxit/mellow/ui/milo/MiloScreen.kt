@@ -166,16 +166,19 @@ fun MiloScreen(
         val text = raw.trim()
         if (text.isEmpty() || isBusy()) return
         if (listening) stopVoice()
-        val useDeep = forceDeep || planMode
+        // A plan Milo proposed that is still waiting: this message changes it, it does not start over.
+        val openDraft = session.entries.lastOrNull { e ->
+            e.pending == Resolution.OPEN && e.turn?.pending.orEmpty().any { it.action.type == AiActionType.CREATE_TARGET }
+        }
+        // A plan asked for in the chat ("make me a 12-week plan") is Plan Builder, as from its row:
+        // the same cloud consent card, "Allow once" and plan preview. Milo decides, from the same rule it uses.
+        val typedPlan = openDraft == null && app.milo.startsPlan(text)
+        val useDeep = forceDeep || planMode || typedPlan
         planMode = false
         voiceNote = null
         input = TextFieldValue("")
         focusManager.clearFocus()
         keyboard?.hide()
-        // A plan Milo proposed that is still waiting: this message changes it, it does not start over.
-        val openDraft = session.entries.lastOrNull { e ->
-            e.pending == Resolution.OPEN && e.turn?.pending.orEmpty().any { it.action.type == AiActionType.CREATE_TARGET }
-        }
         session.scrollTo = null
         val entry = MiloEntry(text, useDeep || openDraft?.deep == true)
         entry.revises = openDraft
