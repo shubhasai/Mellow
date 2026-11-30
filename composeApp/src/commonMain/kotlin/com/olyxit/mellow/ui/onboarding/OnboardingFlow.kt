@@ -64,7 +64,7 @@ import com.olyxit.mellow.ui.settings.SageSwitch
 import com.olyxit.mellow.ui.settings.changeAccount
 import com.olyxit.mellow.ui.settings.description
 import com.olyxit.mellow.ui.settings.label
-import com.olyxit.mellow.ui.settings.scheduleRemindersOnDevice
+import com.olyxit.mellow.ui.settings.askForMissingAccess
 import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
 import kotlinx.coroutines.launch
@@ -101,9 +101,14 @@ fun OnboardingFlow() {
         if (stack.size > 1) stack.removeAt(stack.lastIndex)
     }
 
+    // Whether reminders stayed on in setup; returning accounts never see that step and keep them on.
+    var wantsReminders by remember { mutableStateOf(true) }
+
     fun finish() {
         nav.home()
         app.finishOnboarding()
+        // Signed in (or chose to stay a guest): now ask for health and notifications if missing.
+        app.scope.launch { askForMissingAccess(app, reminders = wantsReminders) }
     }
 
     fun restore() {
@@ -157,7 +162,7 @@ fun OnboardingFlow() {
             Step.WELCOME -> WelcomeStep(onStart = { go(Step.THINKS) }, onHaveAccount = { go(Step.WELCOME_BACK) })
             Step.THINKS -> ThinksStep(onBack, onNext = { go(Step.CLOUD) })
             Step.CLOUD -> CloudStep(onBack, onNext = { go(Step.SPEAK) })
-            Step.SPEAK -> SpeakStep(onBack, onDone = { go(Step.SAFE) })
+            Step.SPEAK -> SpeakStep(onBack, onDone = { remind -> wantsReminders = remind; go(Step.SAFE) })
             Step.SAFE -> SafeStep(onBack, signingIn, onGoogle = ::signIn, onGuest = ::finish)
             Step.WELCOME_BACK -> WelcomeBackStep(
                 onBack, signingIn,
@@ -356,7 +361,7 @@ private fun CloudStep(onBack: (() -> Unit)?, onNext: () -> Unit) {
 }
 
 @Composable
-private fun SpeakStep(onBack: (() -> Unit)?, onDone: () -> Unit) {
+private fun SpeakStep(onBack: (() -> Unit)?, onDone: (reminders: Boolean) -> Unit) {
     val app = LocalAppState.current
     val canRemind = remindersAvailable()
     var remind by remember { mutableStateOf(canRemind) }
@@ -364,12 +369,8 @@ private fun SpeakStep(onBack: (() -> Unit)?, onDone: () -> Unit) {
         sheetTop = 0.24f,
         onBack = onBack,
         bottomBar = {
-            PrimaryButton("Done", {
-                // The same as Settings › Schedule reminders on this device: asks for permission
-                // now and schedules whatever is due (nothing yet on a new install).
-                if (canRemind && remind) app.scope.launch { runCatching { scheduleRemindersOnDevice(app) } }
-                onDone()
-            })
+            // Permission is asked for after sign-in, not here (see askForMissingAccess).
+            PrimaryButton("Done", { onDone(canRemind && remind) })
         }
     ) {
         StepDots(current = 1)
@@ -391,7 +392,7 @@ private fun SpeakStep(onBack: (() -> Unit)?, onDone: () -> Unit) {
         if (canRemind) {
             ListRow(
                 title = "Reminders",
-                subtitle = "This device will ask for permission next",
+                subtitle = "This device will ask for permission after you sign in",
                 leading = {
                     Box(Modifier.size(40.dp).clip(CircleShape).background(MellowColors.Well), contentAlignment = Alignment.Center) {
                         Icon(MellowIcons.Bell, null, tint = MellowColors.Muted, modifier = Modifier.size(20.dp))

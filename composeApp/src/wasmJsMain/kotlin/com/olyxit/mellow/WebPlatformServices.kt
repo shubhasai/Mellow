@@ -182,6 +182,10 @@ actual fun healthProvider(): HealthProvider? = null
 // Notification API timers in this tab; there is no service worker, so they only fire while Mellow is open.
 actual fun remindersAvailable(): Boolean = runCatching { jsNotificationsAvailable() }.getOrDefault(false)
 
+private fun jsNotificationsGranted(): Boolean = js("typeof Notification !== 'undefined' && Notification.permission === 'granted'")
+
+actual suspend fun askForNotifications(): Boolean = remindersAvailable() && runCatching { jsNotificationsGranted() }.getOrDefault(false)
+
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
     if (!remindersAvailable()) return "Notifications are not supported in this browser."
     val json = buildJsonArray {

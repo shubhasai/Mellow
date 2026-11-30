@@ -36,6 +36,9 @@ import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.DebugHarness
 import com.olyxit.mellow.currentPlatformName
 import com.olyxit.mellow.isDeveloperBuild
+import com.olyxit.mellow.askForNotifications
+import com.olyxit.mellow.healthAvailable
+import com.olyxit.mellow.readHealth
 import com.olyxit.mellow.remindersAvailable
 import com.olyxit.mellow.scheduleReminders
 import com.olyxit.mellow.shared.MellowInfo
@@ -110,6 +113,24 @@ private const val KEY_REMINDERS_ON = "remindersOn"
 suspend fun refreshRemindersOnDevice(app: AppState) {
     if (!remindersAvailable() || app.store.setting(KEY_REMINDERS_ON) != "1") return
     runCatching { planReminders(app) }
+}
+
+/**
+ * Right after sign-in (onboarding, or Google sign-in from Settings): asks for the access this
+ * device does not have yet, one system screen after the other, health first. Health Connect or
+ * Apple Health shows its screen only for permissions not granted, and only once per install;
+ * the notification prompt only appears when notifications are off. With [reminders] false (the
+ * person switched reminders off during setup) only health is asked for.
+ */
+suspend fun askForMissingAccess(app: AppState, reminders: Boolean = true) {
+    // Let the screen settle (the sheet sliding to Home) before a system screen covers it.
+    delay(700)
+    if (healthAvailable()) runCatching { readHealth(1) }
+    if (reminders && remindersAvailable()) {
+        // Asked for even with no tasks yet (planning nothing would never show the prompt).
+        runCatching { askForNotifications() }
+        runCatching { scheduleRemindersOnDevice(app) }
+    }
 }
 
 /** Removes every reminder this device has waiting (the account is leaving). */
@@ -214,6 +235,7 @@ fun SettingsScreen() {
                                     }
                                     is AccountChange.SignedIn -> {
                                         discardConfirmed = false
+                                        app.scope.launch { askForMissingAccess(app) }
                                         accountNote = if (change.sameUser) {
                                             "Signed in as ${describeAccount(change.account)}. Your data now belongs to this account."
                                         } else {

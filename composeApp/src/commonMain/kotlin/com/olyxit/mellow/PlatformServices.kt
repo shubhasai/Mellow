@@ -60,6 +60,13 @@ expect fun healthProvider(): HealthProvider?
 /** Whether [scheduleReminders] can schedule anything on this platform. */
 expect fun remindersAvailable(): Boolean
 
+/**
+ * Shows the system's notification prompt if this app may not post notifications yet and the
+ * system still allows asking. Returns whether notifications are allowed afterwards. The web never
+ * prompts here: browsers expect that to follow a tap, so it only reports what is already allowed.
+ */
+expect suspend fun askForNotifications(): Boolean
+
 /** Replaces this device's pending local notifications with [reminders]; returns a one-line summary. */
 expect suspend fun scheduleReminders(reminders: List<PlannedReminder>): String
 

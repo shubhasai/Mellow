@@ -1,5 +1,11 @@
 package com.olyxit.mellow
 
+import android.os.Build
+
+import android.app.NotificationManager
+
+import android.Manifest
+
 import android.app.Activity
 import android.content.Context
 import androidx.credentials.CredentialManager
@@ -199,6 +205,12 @@ actual fun healthAvailable(): Boolean = AndroidHealthConnect.available(AndroidSe
 
 actual fun healthProvider(): HealthProvider? = HealthProvider.HEALTH_CONNECT
 actual fun remindersAvailable(): Boolean = true
+
+actual suspend fun askForNotifications(): Boolean {
+    val context = AndroidServices.appContext ?: return false
+    if (Build.VERSION.SDK_INT >= 33 && !AndroidPermissions.await(context, Manifest.permission.POST_NOTIFICATIONS)) return false
+    return context.getSystemService(NotificationManager::class.java)?.areNotificationsEnabled() ?: false
+}
 
 /** Local notifications from AlarmManager (see [AndroidReminders]). */
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String =

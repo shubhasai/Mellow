@@ -253,6 +253,11 @@ actual fun healthProvider(): HealthProvider? = HealthProvider.APPLE_HEALTH
 
 actual fun remindersAvailable(): Boolean = IosServices.native != null
 
+// The Swift scheduler asks for permission on every call (iOS shows the prompt only once) and
+// says so when it is refused. An empty plan clears pending reminders; the caller plans them again.
+actual suspend fun askForNotifications(): Boolean =
+    remindersAvailable() && !scheduleReminders(emptyList()).startsWith("Notifications are not allowed")
+
 actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String {
     val native = IosServices.native ?: return "Swift bridge not registered"
     val json = buildJsonArray {
