@@ -20,6 +20,7 @@
 		B2A1F295E55E138488ED81A2 /* SwiftMediaBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2DC0C5459E88AF2E26B59F1 /* SwiftMediaBridge.swift */; };
 		B8CB42748989BC3F495D8A0C /* FirebaseAILogic in Frameworks */ = {isa = PBXBuildFile; productRef = BCD5DFBA3DC745CDEAC0BF1F /* FirebaseAILogic */; };
 		DD556CD1050176FDF9DEC29E /* SwiftReminderScheduler.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA0DDE820446B6C74CE1DCC6 /* SwiftReminderScheduler.swift */; };
+		EB27E67799252352D4F46A89 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = D1B5519005E3C8813E61923D /* Assets.xcassets */; };
 		F3B4C9E871C85FDECCA87B5F /* iOSApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5BB21D74C2B39A8424079E89 /* iOSApp.swift */; };
 		F91C418F24C97AB7ACE4DDAB /* SwiftVoiceBridge.swift in Sources */ = {isa = PBXBuildFile; fileRef = 921058DFE44AEF621C8B1B11 /* SwiftVoiceBridge.swift */; };
 /* End PBXBuildFile section */
@@ -36,6 +37,7 @@
 		9415882EB7308ACA324235FC /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		AA0DDE820446B6C74CE1DCC6 /* SwiftReminderScheduler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftReminderScheduler.swift; sourceTree = "<group>"; };
 		AD6665A828CB25FC388F60FE /* Mellow.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = Mellow.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		D1B5519005E3C8813E61923D /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		D780551ECCC5D10D7D1B3A71 /* GoogleService-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = "GoogleService-Info.plist"; sourceTree = "<group>"; };
 		F2DC0C5459E88AF2E26B59F1 /* SwiftMediaBridge.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SwiftMediaBridge.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
@@ -69,6 +71,7 @@
 		5D2BFF5A9350E3B400840BF0 /* iosApp */ = {
 			isa = PBXGroup;
 			children = (
+				D1B5519005E3C8813E61923D /* Assets.xcassets */,
 				9415882EB7308ACA324235FC /* ContentView.swift */,
 				D780551ECCC5D10D7D1B3A71 /* GoogleService-Info.plist */,
 				4F5F77BE0013F46BAB2FB459 /* Info.plist */,
@@ -172,6 +175,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				EB27E67799252352D4F46A89 /* Assets.xcassets in Resources */,
 				3CD0FAB023970AF708D87E99 /* GoogleService-Info.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

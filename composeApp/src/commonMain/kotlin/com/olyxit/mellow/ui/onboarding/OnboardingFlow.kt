@@ -212,9 +212,9 @@ private fun RoomSheet(
     }
 }
 
-/** The two dots of the setup steps, the current one long and sage. */
+/** The dots of the three setup steps, the current one long and sage. */
 @Composable
-private fun StepDots(current: Int, count: Int = 2) {
+private fun StepDots(current: Int, count: Int = 3) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterHorizontally)) {
         repeat(count) { i ->
             Box(
@@ -299,7 +299,7 @@ private fun ThinksStep(onBack: (() -> Unit)?, onNext: () -> Unit) {
     ) {
         StepDots(current = 0)
         SheetHeader(
-            kicker = "Step 1 of 2",
+            kicker = "Step 1 of 3",
             title = "How Milo thinks",
             subtitle = "Milo is the intelligence in Mellow. Here is where it runs."
         )
@@ -332,9 +332,9 @@ private fun CloudStep(onBack: (() -> Unit)?, onNext: () -> Unit) {
             FinePrint("Change this any time in Settings › Milo.")
         }
     ) {
-        StepDots(current = 0)
+        StepDots(current = 1)
         SheetHeader(
-            kicker = "Step 1 of 2",
+            kicker = "Step 2 of 3",
             title = "When may Milo use the cloud?",
             subtitle = "Only for things this device can't do alone."
         )
@@ -373,9 +373,9 @@ private fun SpeakStep(onBack: (() -> Unit)?, onDone: (reminders: Boolean) -> Uni
             PrimaryButton("Done", { onDone(canRemind && remind) })
         }
     ) {
-        StepDots(current = 1)
+        StepDots(current = 2)
         SheetHeader(
-            kicker = "Step 2 of 2",
+            kicker = "Step 3 of 3",
             title = "How much should Milo speak?",
             subtitle = "You can change this any time in Settings."
         )
