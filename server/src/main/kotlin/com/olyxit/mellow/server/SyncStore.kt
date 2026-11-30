@@ -8,6 +8,7 @@ import com.olyxit.mellow.shared.model.Target
 import com.olyxit.mellow.shared.model.TargetLog
 import java.sql.Connection
 import java.sql.DriverManager
+import kotlin.time.Instant
 import kotlinx.serialization.json.Json
 
 data class StoredDevice(val deviceId: String, val userId: String, val platform: String, val timezone: String, val fcmToken: String?)
@@ -16,12 +17,20 @@ interface SyncStore {
     /** Applies the client's changes (last write wins on updatedAt) and returns what it is missing. */
     fun sync(userId: String, request: SyncRequest): SyncResponse
 
-    fun registerDevice(userId: String, device: DeviceRegistration, nowMs: Long)
+    /**
+     * Adds the device or updates the user's own row. A device id that belongs to another user is
+     * not taken over, unless the caller shows the push token already stored for it (the same
+     * install after signing in to a different account). Returns false when it was refused.
+     */
+    fun registerDevice(userId: String, device: DeviceRegistration, nowMs: Long): Boolean
 
     fun devices(): List<StoredDevice>
 
     /** Every live (not deleted) row a user has, for the reminder scheduler. */
     fun userData(userId: String): Pair<List<Target>, List<TargetLog>>
+
+    /** Whether a reminder was already recorded as sent to this user. */
+    fun wasReminderSent(userId: String, reminderId: String): Boolean
 
     /** True the first time a reminder id is recorded for a user, so each is pushed once. */
     fun markReminderSent(userId: String, reminderId: String, nowMs: Long): Boolean
@@ -32,7 +41,11 @@ interface SyncStore {
  * owner, last-write timestamp and a server-wide monotonic sequence number that is the sync cursor.
  * A single connection guarded by a lock is plenty for this workload and keeps sequences gap-free.
  */
-class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
+class SqliteSyncStore(
+    path: String,
+    /** The server's own clock, in epoch milliseconds. Replaced in tests. */
+    private val nowMs: () -> Long = System::currentTimeMillis
+) : SyncStore, AutoCloseable {
     private val json = Json { ignoreUnknownKeys = true }
     private val connection: Connection = DriverManager.getConnection("jdbc:sqlite:$path")
 
@@ -65,21 +78,36 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
         var seq = currentSeq()
         val accepted = HashSet<String>()
         val conflicts = HashSet<String>()
+        // A device whose clock runs ahead would otherwise win every later conflict. No write is
+        // taken as newer than the server's own time plus a little slack.
+        val latest = Instant.fromEpochMilliseconds(nowMs() + MAX_CLOCK_SKEW_MS)
 
-        fun offer(kind: String, id: String, updatedAtMs: Long, deleted: Boolean, body: String) {
+        fun offer(kind: String, id: String, updatedAt: Instant, deleted: Boolean, body: String, restamped: Boolean) {
+            val updatedAtMs = updatedAt.toEpochMilliseconds()
             val existing = updatedAt(kind, userId, id)
             if (existing == null || updatedAtMs >= existing) {
                 seq += 1
                 upsert(kind, userId, id, updatedAtMs, seq, deleted, body)
                 accepted += "$kind:$id"
+                // The stored row differs from what was sent: send it back so the sender has the same.
+                if (restamped) conflicts += "$kind:$id"
             } else {
                 // The server already has a newer write: send it back so the client converges.
                 conflicts += "$kind:$id"
             }
         }
-        request.targets.forEach { offer(TARGET, it.id, it.updatedAt.toEpochMilliseconds(), it.isDeleted, json.encodeToString(Target.serializer(), it)) }
-        request.logs.forEach { offer(LOG, it.id, it.updatedAt.toEpochMilliseconds(), it.isDeleted, json.encodeToString(TargetLog.serializer(), it)) }
-        request.settings.forEach { offer(SETTING, it.key, it.updatedAt.toEpochMilliseconds(), false, json.encodeToString(AccountSetting.serializer(), it)) }
+        request.targets.forEach {
+            val row = if (it.updatedAt > latest) it.copy(updatedAt = latest) else it
+            offer(TARGET, row.id, row.updatedAt, row.isDeleted, json.encodeToString(Target.serializer(), row), row !== it)
+        }
+        request.logs.forEach {
+            val row = if (it.updatedAt > latest) it.copy(updatedAt = latest) else it
+            offer(LOG, row.id, row.updatedAt, row.isDeleted, json.encodeToString(TargetLog.serializer(), row), row !== it)
+        }
+        request.settings.forEach {
+            val row = if (it.updatedAt > latest) it.copy(updatedAt = latest) else it
+            offer(SETTING, row.key, row.updatedAt, false, json.encodeToString(AccountSetting.serializer(), row), row !== it)
+        }
         setSeq(seq)
 
         val targets = ArrayList<Target>()
@@ -105,11 +133,14 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
     }
 
     @Synchronized
-    override fun registerDevice(userId: String, device: DeviceRegistration, nowMs: Long) {
+    override fun registerDevice(userId: String, device: DeviceRegistration, nowMs: Long): Boolean =
+        // The WHERE keeps another user from taking a row over just by naming its device id.
         connection.prepareStatement(
             """INSERT INTO devices (device_id, user_id, platform, timezone, fcm_token, updated_at) VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT (device_id) DO UPDATE SET user_id = excluded.user_id, platform = excluded.platform,
-               timezone = excluded.timezone, fcm_token = excluded.fcm_token, updated_at = excluded.updated_at"""
+               timezone = excluded.timezone, fcm_token = excluded.fcm_token, updated_at = excluded.updated_at
+               WHERE devices.user_id = excluded.user_id
+                  OR (devices.fcm_token IS NOT NULL AND devices.fcm_token <> '' AND devices.fcm_token = excluded.fcm_token)"""
         ).use { statement ->
             statement.setString(1, device.deviceId)
             statement.setString(2, userId)
@@ -117,9 +148,8 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
             statement.setString(4, device.timezone)
             statement.setString(5, device.fcmToken)
             statement.setLong(6, nowMs)
-            statement.executeUpdate()
+            statement.executeUpdate() == 1
         }
-    }
 
     @Synchronized
     override fun devices(): List<StoredDevice> {
@@ -149,6 +179,14 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
         }
         return targets to logs
     }
+
+    @Synchronized
+    override fun wasReminderSent(userId: String, reminderId: String): Boolean =
+        connection.prepareStatement("SELECT 1 FROM sent_reminders WHERE user_id = ? AND reminder_id = ?").use { query ->
+            query.setString(1, userId)
+            query.setString(2, reminderId)
+            query.executeQuery().use { it.next() }
+        }
 
     @Synchronized
     override fun markReminderSent(userId: String, reminderId: String, nowMs: Long): Boolean =
@@ -213,6 +251,8 @@ class SqliteSyncStore(path: String) : SyncStore, AutoCloseable {
     }
 
     private companion object {
+        /** How far ahead of the server's clock a row's `updatedAt` may be before it is pulled back. */
+        const val MAX_CLOCK_SKEW_MS = 5 * 60 * 1000L
         const val TARGET = "target"
         const val LOG = "log"
         const val SETTING = "setting"

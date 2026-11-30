@@ -123,7 +123,7 @@ fun TasksScreen() {
                     if (query.isEmpty()) {
                         CircleAction(icon = MellowIcons.Search, style = CircleStyle.Plain, size = 32.dp, contentDescription = null)
                     } else {
-                        CircleAction(icon = MellowIcons.Close, style = CircleStyle.Plain, size = 32.dp, contentDescription = "Clear the search", onClick = { query = "" })
+                        CircleAction(icon = MellowIcons.Close, style = CircleStyle.Plain, size = 40.dp, contentDescription = "Clear the search", onClick = { query = "" })
                     }
                 }
             )

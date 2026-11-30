@@ -15,6 +15,12 @@ import com.olyxit.mellow.shared.sync.SyncTransport
 /** Which on-device engine and token budget apply. */
 expect fun currentPlatform(): Platform
 
+/**
+ * True in a build made for development (a debuggable Android app, a debug iOS binary, the web app
+ * on localhost). Developer tools and the demo reset show only there, never in a released app.
+ */
+expect fun isDeveloperBuild(): Boolean
+
 /** The native Firebase AI Logic bridge for this platform. */
 expect fun createInferenceBridge(): InferenceBridge
 

@@ -107,7 +107,7 @@ class MediaStore(
 }
 
 /** Reads the request body, giving up as soon as it is longer than [limit]. Null means too long. */
-private suspend fun ApplicationCall.bodyUpTo(limit: Long): ByteArray? {
+internal suspend fun ApplicationCall.bodyUpTo(limit: Long): ByteArray? {
     request.headers[HttpHeaders.ContentLength]?.toLongOrNull()?.let { if (it > limit) return null }
     val channel = receiveChannel()
     val out = ByteArrayOutputStream()

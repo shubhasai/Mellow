@@ -37,8 +37,6 @@
 	<true/>
 	<key>NSHealthShareUsageDescription</key>
 	<string>Mellow reads your steps, calories, sleep, and weight from Apple Health to track your wellness targets automatically.</string>
-	<key>NSHealthUpdateUsageDescription</key>
-	<string>Mellow may write logged wellness entries to Apple Health when you enable two-way sync.</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Mellow needs microphone access for private on-device voice logging with Milo.</string>
 	<key>NSSpeechRecognitionUsageDescription</key>

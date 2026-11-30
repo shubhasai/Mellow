@@ -8,6 +8,7 @@ import java.net.http.HttpResponse
 import java.security.PublicKey
 import java.security.Signature
 import java.security.cert.CertificateFactory
+import java.time.Duration
 import java.util.Base64
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
@@ -43,6 +44,7 @@ class FirebaseIdTokenVerifier(
 ) : TokenVerifier {
     private var keys: Map<String, PublicKey> = emptyMap()
     private var keysFetchedAt = 0L
+    private var fetchFailedAt: Long? = null
 
     override fun verify(token: String): String? = runCatching {
         val parts = token.split(".")
@@ -78,9 +80,20 @@ class FirebaseIdTokenVerifier(
         // An unknown key id usually means Google rotated its keys, so refetch, but not more than
         // once a minute: otherwise made-up key ids would turn every request into a fetch.
         if (age > CERTIFICATE_TTL_SECONDS || (keyId !in keys && age > UNKNOWN_KEY_REFETCH_SECONDS)) {
-            keys = fetchKeys()
-            keysFetchedAt = nowSeconds()
+            // After a failed fetch, wait a little before the next one, so that while Google cannot
+            // be reached each request is not held up by its own attempt.
+            val failedAt = fetchFailedAt
+            if (failedAt == null || nowSeconds() - failedAt >= FAILED_FETCH_RETRY_SECONDS) {
+                runCatching(fetchKeys)
+                    .onSuccess {
+                        keys = it
+                        keysFetchedAt = nowSeconds()
+                        fetchFailedAt = null
+                    }
+                    .onFailure { fetchFailedAt = nowSeconds() }
+            }
         }
+        // While a refetch is failing the keys already held stay in use.
         return keys[keyId]
     }
 
@@ -93,6 +106,9 @@ class FirebaseIdTokenVerifier(
         private const val CERTIFICATE_TTL_SECONDS = 3600L
         private const val UNKNOWN_KEY_REFETCH_SECONDS = 60L
         private const val CLOCK_SKEW_SECONDS = 300L
+        private const val FAILED_FETCH_RETRY_SECONDS = 30L
+        private const val CONNECT_TIMEOUT_SECONDS = 5L
+        private const val REQUEST_TIMEOUT_SECONDS = 10L
         private const val CERTIFICATES_URL = "https://www.googleapis.com/robot/v1/metadata/x509/securetoken@system.gserviceaccount.com"
 
         fun fetchGoogleKeys(): Map<String, PublicKey> {
@@ -101,8 +117,9 @@ class FirebaseIdTokenVerifier(
         }
 
         private fun fetchGoogleCertificates(): Map<String, String> {
-            val response = HttpClient.newHttpClient().send(
-                HttpRequest.newBuilder(URI.create(CERTIFICATES_URL)).GET().build(),
+            val client = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(CONNECT_TIMEOUT_SECONDS)).build()
+            val response = client.send(
+                HttpRequest.newBuilder(URI.create(CERTIFICATES_URL)).timeout(Duration.ofSeconds(REQUEST_TIMEOUT_SECONDS)).GET().build(),
                 HttpResponse.BodyHandlers.ofString()
             )
             check(response.statusCode() == 200) { "Could not fetch Firebase certificates: HTTP ${response.statusCode()}" }

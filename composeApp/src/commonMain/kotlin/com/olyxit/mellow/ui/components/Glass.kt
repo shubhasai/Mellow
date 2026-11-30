@@ -206,7 +206,7 @@ fun TextLink(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, c
     Text(
         text,
         style = MellowTheme.type.link.copy(color = color),
-        modifier = modifier.clip(PillShape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 6.dp, vertical = 8.dp)
+        modifier = modifier.clip(PillShape).clickable(role = Role.Button, onClick = onClick).padding(horizontal = 8.dp, vertical = 12.dp)
     )
 }
 

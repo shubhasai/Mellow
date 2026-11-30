@@ -197,7 +197,9 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             snapshotFlow { revision }.drop(1).collectLatest { at ->
                 if (at == revisionAfterSync) return@collectLatest // our own sync bumped it
                 delay(AUTO_SYNC_QUIET_MS)
-                if (store.pendingCount > 0) autoSyncNow(force = true)
+                // Started on its own, so a write that arrives while it runs cannot cancel it
+                // half-way (the upload would land and its reply be lost).
+                if (store.pendingCount > 0) scope.launch { autoSyncNow(force = true) }
             }
         }
     }

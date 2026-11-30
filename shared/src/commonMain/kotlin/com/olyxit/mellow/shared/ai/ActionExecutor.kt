@@ -135,7 +135,7 @@ class ActionExecutor(private val store: LocalStore) {
                 result.targetWrites.forEach { if (it.isDeleted) work.targets.remove(it.id) else work.targets[it.id] = it }
                 result.logWrites.forEach { if (it.isDeleted) work.logs.remove(it.id) else work.logs[it.id] = it }
                 planned += result
-                draftRefsUsed += listOfNotNull(action.ref, action.draft?.parentRef).filter { it in work.draftIds }
+                draftRefsUsed += draftRefsOf(action, result, work)
             } catch (e: Reject) {
                 rejected += RejectedAction(action, e.reason)
             } catch (e: Ambiguous) {
@@ -153,7 +153,7 @@ class ActionExecutor(private val store: LocalStore) {
                         only.targetWrites.forEach { if (it.isDeleted) work.targets.remove(it.id) else work.targets[it.id] = it }
                         only.logWrites.forEach { if (it.isDeleted) work.logs.remove(it.id) else work.logs[it.id] = it }
                         planned += only
-                        draftRefsUsed += emptyList<String>()
+                        draftRefsUsed += draftRefsOf(action, only, work)
                     }
                     else -> choices += Choice(e.question, options.take(MAX_OPTIONS), (options.size - MAX_OPTIONS).coerceAtLeast(0))
                 }
@@ -181,6 +181,18 @@ class ActionExecutor(private val store: LocalStore) {
             rejected = rejected,
             choices = choices
         )
+    }
+
+    /**
+     * The new targets of this reply that [result] leans on: the ones the action names by draft
+     * ref, and the ones its rows point at however the model referred to them (by title or id).
+     * A log on a task that is still waiting to be confirmed has to wait with it.
+     */
+    private fun draftRefsOf(action: AiActionDto, result: PlannedAction, work: Work): List<String> {
+        val named = listOfNotNull(action.ref, action.draft?.parentRef).filter { it in work.draftIds }
+        val touched = (result.logWrites.map { it.targetId } + result.targetWrites.flatMap { listOfNotNull(it.id, it.parentId) }).toSet()
+        val resolved = work.draftIds.filterValues { it in touched }.keys
+        return (named + resolved).distinct()
     }
 
     /** The button text: the title, with where it sits when another candidate has the same one. */
@@ -501,8 +513,8 @@ class ActionExecutor(private val store: LocalStore) {
             id = LogIds.random(),
             createdAt = now,
             summary = actions.joinToString("; ") { it.summary },
-            targets = targetWrites.keys.map { TargetChange(it, store.rawTarget(it)) },
-            logs = logWrites.keys.map { LogChange(it, store.rawLog(it)) }
+            targets = targetWrites.values.map { TargetChange(it.id, store.rawTarget(it.id), it.updatedAt) },
+            logs = logWrites.values.map { LogChange(it.id, store.rawLog(it.id), it.updatedAt) }
         )
         if (targetWrites.isNotEmpty()) store.upsertTargets(targetWrites.values.toList())
         if (logWrites.isNotEmpty()) store.upsertLogs(logWrites.values.toList())
@@ -512,22 +524,48 @@ class ActionExecutor(private val store: LocalStore) {
 
     /**
      * Reverts a batch (the most recent one by default) by writing the earlier rows back with a
-     * fresh `updatedAt`, so the undo itself syncs like any other edit.
+     * fresh `updatedAt`, so the undo itself syncs like any other edit. A row that was changed
+     * after the batch (by hand, by a later change, or by a sync) is left as it is, and named in
+     * the returned batch's [UndoBatch.leftAsIs].
      */
     fun undo(now: Instant, batchId: String? = null): UndoBatch? {
         val journal = store.undoJournal()
         val batch = (if (batchId != null) journal.firstOrNull { it.id == batchId } else journal.lastOrNull()) ?: return null
 
+        val leftAsIs = ArrayList<String>()
         val targets = batch.targets.mapNotNull { change ->
-            change.before?.copy(updatedAt = now) ?: store.rawTarget(change.id)?.copy(isDeleted = true, updatedAt = now)
+            val current = store.rawTarget(change.id)
+            if (change.writtenAt != null && current != null && current.updatedAt != change.writtenAt) {
+                if (!current.isDeleted) leftAsIs += current.title
+                return@mapNotNull null
+            }
+            change.before?.copy(updatedAt = now) ?: current?.copy(isDeleted = true, updatedAt = now)
         }
         val logs = batch.logs.mapNotNull { change ->
-            change.before?.copy(updatedAt = now) ?: store.rawLog(change.id)?.copy(isDeleted = true, updatedAt = now)
+            val current = store.rawLog(change.id)
+            if (change.writtenAt != null && current != null && current.updatedAt != change.writtenAt) {
+                if (!current.isDeleted) leftAsIs += "a log on ${store.rawTarget(current.targetId)?.title ?: "a task"}"
+                return@mapNotNull null
+            }
+            change.before?.copy(updatedAt = now) ?: current?.copy(isDeleted = true, updatedAt = now)
         }
         if (targets.isNotEmpty()) store.upsertTargets(targets)
         if (logs.isNotEmpty()) store.upsertLogs(logs)
         store.removeUndo(batch.id)
-        return batch
+
+        // An older batch that wrote the state just put back expects the stamp it gave the row.
+        // The row carries a new stamp now, so pass it on; otherwise that batch could not be undone.
+        val restoredTargets = batch.targets.filter { c -> c.before != null && targets.any { it.id == c.id } }.associate { it.id to it.before!!.updatedAt }
+        val restoredLogs = batch.logs.filter { c -> c.before != null && logs.any { it.id == c.id } }.associate { it.id to it.before!!.updatedAt }
+        if (restoredTargets.isNotEmpty() || restoredLogs.isNotEmpty()) {
+            store.reviseUndoJournal { older ->
+                older.copy(
+                    targets = older.targets.map { if (it.writtenAt != null && restoredTargets[it.id] == it.writtenAt) it.copy(writtenAt = now) else it },
+                    logs = older.logs.map { if (it.writtenAt != null && restoredLogs[it.id] == it.writtenAt) it.copy(writtenAt = now) else it }
+                )
+            }
+        }
+        return batch.copy(leftAsIs = leftAsIs.distinct())
     }
 
     // ---------------------------------------------------------------- helpers

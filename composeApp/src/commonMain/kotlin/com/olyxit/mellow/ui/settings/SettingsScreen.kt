@@ -29,6 +29,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.DebugHarness
 import com.olyxit.mellow.currentPlatformName
+import com.olyxit.mellow.isDeveloperBuild
+import com.olyxit.mellow.remindersAvailable
 import com.olyxit.mellow.scheduleReminders
 import com.olyxit.mellow.shared.MellowInfo
 import com.olyxit.mellow.ui.health.ago
@@ -86,6 +88,31 @@ fun CloudConsent.description(): String = when (this) {
  * first time). Returns the platform's one-line summary. Settings and onboarding both use it.
  */
 suspend fun scheduleRemindersOnDevice(app: AppState): String {
+    // The person asked for reminders here: from now on the app keeps them up to date itself.
+    app.store.setSetting(KEY_REMINDERS_ON, "1")
+    return planReminders(app)
+}
+
+/** Set on this device once the person has asked for reminders (Settings or onboarding). */
+private const val KEY_REMINDERS_ON = "remindersOn"
+
+/**
+ * Brings this device's reminders up to date with the tasks as they are now, if the person has
+ * turned reminders on here. Never asks for permission by itself. The app calls it when it comes
+ * to the front and when it is left, so a new or changed task is covered without a trip to Settings.
+ */
+suspend fun refreshRemindersOnDevice(app: AppState) {
+    if (!remindersAvailable() || app.store.setting(KEY_REMINDERS_ON) != "1") return
+    runCatching { planReminders(app) }
+}
+
+/** Removes every reminder this device has waiting (the account is leaving). */
+suspend fun clearRemindersOnDevice(app: AppState) {
+    if (!remindersAvailable() || app.store.setting(KEY_REMINDERS_ON) != "1") return
+    scheduleReminders(emptyList())
+}
+
+private suspend fun planReminders(app: AppState): String {
     val now = app.nowLocal()
     val nowTime = now.hour.toString().padStart(2, '0') + ":" + now.minute.toString().padStart(2, '0')
     val planned = ReminderPlanner.plan(app.evaluator, now.date, nowTime, days = 7)
@@ -266,10 +293,10 @@ fun SettingsScreen() {
             },
             end = {
                 // ------------------------------------------------------------ Reminders
-                Group("Reminders") {
+                if (remindersAvailable()) Group("Reminders") {
                     SettingsRow(
-                        title = "Schedule reminders on this device",
-                        subtitle = "Plans the next 7 days of reminders",
+                        title = "Reminders on this device",
+                        subtitle = "Turns them on and plans the next 7 days. Mellow keeps them up to date after that.",
                         note = remindersNote,
                         enabled = busy == null || busy == Op.REMINDERS,
                         onClick = {
@@ -278,6 +305,15 @@ fun SettingsScreen() {
                             }
                         },
                         trailing = if (busy == Op.REMINDERS) ({ RowStatus("Scheduling…") }) else null
+                    )
+                }
+
+                // ------------------------------------------------------------ Templates
+                Group("Templates") {
+                    SettingsRow(
+                        title = "Template library",
+                        subtitle = "Ready-made targets to start from",
+                        onClick = { nav.push(Route.Templates) }
                     )
                 }
 
@@ -298,8 +334,9 @@ fun SettingsScreen() {
                 // ------------------------------------------------------------ About
                 Group("About") {
                     SettingsRow(title = MellowInfo.APP_NAME, subtitle = "Version ${MellowInfo.VERSION} · ${currentPlatformName()}")
-                    SettingsRow(title = "Developer tools", subtitle = "The test bench for Milo, sync and health", onClick = { nav.push(Route.Debug) })
-                    SettingsRow(
+                    // Development builds only: both of these can replace or drop real data.
+                    if (isDeveloperBuild()) SettingsRow(title = "Developer tools", subtitle = "The test bench for Milo, sync and health", onClick = { nav.push(Route.Debug) })
+                    if (isDeveloperBuild()) SettingsRow(
                         title = if (resetArmed) "Tap again to reset" else "Reset demo data",
                         subtitle = if (resetArmed) "Replaces everything on this device with the demo plans" else "Start over with the sample plans",
                         note = resetNote,

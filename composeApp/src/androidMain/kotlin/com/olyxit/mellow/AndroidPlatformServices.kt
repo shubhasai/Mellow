@@ -123,6 +123,12 @@ class FileSnapshotStorage(private val file: File) : SnapshotStorage {
             if (!temp.renameTo(file)) file.writeText(json)
         }.onFailure { Log.w(TAG, "Could not save the snapshot", it) }
     }
+
+    /** The unreadable snapshot, kept beside the real one so it can be recovered by hand. */
+    override fun backup(raw: String) {
+        runCatching { File(file.parentFile, file.name + ".unreadable").writeText(raw) }
+            .onFailure { Log.w(TAG, "Could not set the unreadable snapshot aside", it) }
+    }
 }
 
 actual fun currentPlatform(): Platform = Platform.ANDROID
@@ -174,6 +180,9 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         webInputTokenBudget = int("web_input_token_budget", defaults.webInputTokenBudget)
     )
 }
+
+actual fun isDeveloperBuild(): Boolean =
+    AndroidServices.appContext?.let { it.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0 } ?: false
 
 actual fun isOnline(): Boolean = AndroidServices.isOnline()
 

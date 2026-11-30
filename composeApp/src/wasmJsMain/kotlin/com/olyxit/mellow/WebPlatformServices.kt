@@ -84,6 +84,11 @@ class LocalStorageSnapshot(private val key: String = "mellow.snapshot.v1") : Sna
     override fun write(json: String) {
         runCatching { jsStorageSet(key, json) }
     }
+
+    /** The unreadable snapshot, kept under a second key so it can be recovered by hand. */
+    override fun backup(raw: String) {
+        runCatching { jsStorageSet("$key.unreadable", raw) }
+    }
 }
 
 actual fun currentPlatform(): Platform = Platform.WEB
@@ -106,6 +111,8 @@ actual suspend fun describeBridgeStatus(): String = try {
 } catch (e: Throwable) {
     "bridge unavailable: ${e.message}"
 }
+
+actual fun isDeveloperBuild(): Boolean = runCatching { jsIsLocalhost() }.getOrDefault(false)
 
 actual fun isOnline(): Boolean = runCatching { jsOnline() }.getOrDefault(true)
 

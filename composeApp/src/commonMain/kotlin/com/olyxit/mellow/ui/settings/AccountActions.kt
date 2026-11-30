@@ -53,10 +53,18 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
         if (unsaved > 0 && !discardConfirmed) return AccountChange.NeedsDiscardConfirm(unsaved)
     }
     val result = if (signingOut) signOutToGuest() else signInWithGoogle()
-    app.account = result.account ?: app.account
-    result.error?.let { return AccountChange.Failed(it) }
+    // Signing out can leave Google and then fail to start a guest (offline, say). The account
+    // has still left this device, so its data must go too; only a sign-out that did not happen
+    // (the Google account is still signed in) is a failure.
+    val left = signingOut && result.account?.isGuest != false
+    app.account = if (left) result.account else result.account ?: app.account
+    if (!left) result.error?.let { return AccountChange.Failed(it) }
     if (signingOut) {
         app.mutate { clearForFreshPull() }
+        // What Milo remembered of the conversations belonged to that account as well.
+        app.milo.forgetConversations()
+        // So did its reminders: none may fire here with its task names.
+        runCatching { clearRemindersOnDevice(app) }
         // The photos kept on this device belonged to the account that left.
         runCatching { app.media.clearDevice() }
         // Its preferences left with it: back to the defaults until the next account brings its own.

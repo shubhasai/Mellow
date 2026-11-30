@@ -22,7 +22,6 @@ import io.ktor.server.netty.Netty
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.plugins.cors.routing.CORS
 import io.ktor.server.plugins.statuspages.StatusPages
-import io.ktor.server.request.receive
 import io.ktor.server.response.respond
 import io.ktor.server.routing.get
 import io.ktor.server.routing.post
@@ -47,7 +46,21 @@ class ServerDeps(
 )
 
 private const val MAX_ROWS_PER_REQUEST = 5_000
+
+/**
+ * The largest /sync body read. The apps send at most 1,000 rows per request, so this leaves
+ * about 8 KB a row, far more than a task or a log takes; anything longer is refused unread.
+ */
+internal const val MAX_SYNC_BODY_BYTES = 8L * 1024 * 1024
+
+/** The largest /devices body read: three short strings and a push token. */
+internal const val MAX_DEVICE_BODY_BYTES = 16L * 1024
+
+private const val MAX_PLATFORM_LENGTH = 32
+private const val MAX_TIMEZONE_LENGTH = 64
+private const val MAX_PUSH_TOKEN_LENGTH = 4096
 private val log = LoggerFactory.getLogger("com.olyxit.mellow.server")
+private val bodyJson = Json { ignoreUnknownKeys = true }
 
 fun Application.module(deps: ServerDeps = productionDeps()) {
     install(ContentNegotiation) {
@@ -91,6 +104,17 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
 
     suspend fun ApplicationCall.userId(): String? = user()?.userId
 
+    /**
+     * The JSON body as text, or null after replying 413 when it is longer than [limit]. A stated
+     * Content-Length over the limit is refused before anything is read; without one, reading
+     * stops as soon as the limit is passed.
+     */
+    suspend fun ApplicationCall.jsonBodyUpTo(limit: Long): String? {
+        val bytes = bodyUpTo(limit)
+        if (bytes == null) respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("The request is too large."))
+        return bytes?.toString(Charsets.UTF_8)
+    }
+
     routing {
         get("/health") {
             call.respond(HealthResponse("ok", "mellow-sync", MellowInfo.APP_NAME, MellowInfo.VERSION))
@@ -98,7 +122,8 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
 
         post("/sync") {
             val userId = call.userId() ?: return@post
-            val request = call.receive<SyncRequest>()
+            val body = call.jsonBodyUpTo(MAX_SYNC_BODY_BYTES) ?: return@post
+            val request = bodyJson.decodeFromString(SyncRequest.serializer(), body)
             if (request.targets.size + request.logs.size + request.settings.size > MAX_ROWS_PER_REQUEST) {
                 call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("Send at most $MAX_ROWS_PER_REQUEST rows per sync."))
                 return@post
@@ -116,12 +141,22 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
 
         post("/devices") {
             val userId = call.userId() ?: return@post
-            val device = call.receive<DeviceRegistration>()
+            val body = call.jsonBodyUpTo(MAX_DEVICE_BODY_BYTES) ?: return@post
+            val device = bodyJson.decodeFromString(DeviceRegistration.serializer(), body)
             if (device.deviceId.isBlank() || device.deviceId.length > 128) {
                 call.respond(HttpStatusCode.BadRequest, ErrorResponse("deviceId is required."))
                 return@post
             }
-            deps.store.registerDevice(userId, device, System.currentTimeMillis())
+            if (device.platform.length > MAX_PLATFORM_LENGTH || device.timezone.length > MAX_TIMEZONE_LENGTH ||
+                (device.fcmToken?.length ?: 0) > MAX_PUSH_TOKEN_LENGTH
+            ) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse("platform, timezone or fcmToken is too long."))
+                return@post
+            }
+            if (!deps.store.registerDevice(userId, device, System.currentTimeMillis())) {
+                call.respond(HttpStatusCode.Conflict, ErrorResponse("This device is registered to another account."))
+                return@post
+            }
             call.respond(HttpStatusCode.NoContent)
         }
 

@@ -60,6 +60,7 @@ import com.olyxit.mellow.ui.onboarding.OnboardingFlow
 import com.olyxit.mellow.ui.templates.TemplatePreviewScreen
 import com.olyxit.mellow.ui.templates.TemplatesScreen
 import com.olyxit.mellow.ui.settings.DebugScreen
+import com.olyxit.mellow.ui.settings.refreshRemindersOnDevice
 import com.olyxit.mellow.ui.settings.MiloSettingsScreen
 import com.olyxit.mellow.ui.settings.SettingsScreen
 import com.olyxit.mellow.ui.target.LogEntryScreen
@@ -86,9 +87,13 @@ fun App() {
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
                 when (event) {
-                    Lifecycle.Event.ON_RESUME -> scope.launch { app.syncHealth(); app.autoSyncNow() }
-                    // Leaving the app: send what is waiting now, in case it is not reopened soon.
-                    Lifecycle.Event.ON_PAUSE -> scope.launch { if (app.waitingToSync > 0) app.autoSyncNow(force = true) }
+                    Lifecycle.Event.ON_RESUME -> scope.launch { app.syncHealth(); app.autoSyncNow(); refreshRemindersOnDevice(app) }
+                    // Leaving the app: plan the reminders for the tasks as they are now, and send
+                    // what is waiting, in case it is not reopened soon.
+                    Lifecycle.Event.ON_PAUSE -> scope.launch {
+                        refreshRemindersOnDevice(app)
+                        if (app.waitingToSync > 0) app.autoSyncNow(force = true)
+                    }
                     else -> Unit
                 }
             }

@@ -289,7 +289,7 @@ fun SceneSheetScaffold(
                     // One screen back. Swiping the sheet down goes all the way to Home.
                     CircleAction(
                         icon = if (closesOnBack) MellowIcons.Close else MellowIcons.Back,
-                        size = 36.dp,
+                        size = 44.dp,
                         contentDescription = if (closesOnBack) "Close" else "Back",
                         onClick = onBack,
                         modifier = Modifier.align(Alignment.CenterStart).padding(start = 16.dp, top = 6.dp)

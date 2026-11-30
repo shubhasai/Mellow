@@ -166,6 +166,11 @@ class FileSnapshotStorage(private val path: String) : SnapshotStorage {
         // atomically = true writes to a temporary file first, so a crash cannot truncate the snapshot.
         NSString.create(string = json).writeToFile(path, atomically = true, encoding = NSUTF8StringEncoding, error = null)
     }
+
+    /** The unreadable snapshot, kept beside the real one so it can be recovered by hand. */
+    override fun backup(raw: String) {
+        NSString.create(string = raw).writeToFile("$path.unreadable", atomically = true, encoding = NSUTF8StringEncoding, error = null)
+    }
 }
 
 actual fun currentPlatform(): Platform = Platform.IOS
@@ -202,6 +207,9 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         )
     }.getOrNull()
 }
+
+@OptIn(kotlin.experimental.ExperimentalNativeApi::class)
+actual fun isDeveloperBuild(): Boolean = kotlin.native.Platform.isDebugBinary
 
 actual fun isOnline(): Boolean = IosServices.native?.isOnline() ?: true
 

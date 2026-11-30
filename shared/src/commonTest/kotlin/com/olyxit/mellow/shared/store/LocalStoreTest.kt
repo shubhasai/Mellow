@@ -98,4 +98,55 @@ class LocalStoreTest {
         assertEquals(3.0, evaluator.evaluate("seed-meds", today).targetValue)
         assertFalse(evaluator.evaluate("seed-hackathon", today).isOverdue)
     }
+
+    @Test
+    fun sync_sendsABatchAndOnlyClearsWhatWasInIt() {
+        val store = LocalStore()
+        store.upsertTargets(listOf(target("child", "2026-11-26", parent = "parent"), target("parent", "2026-11-26")))
+        repeat(4) { store.upsertLog(log("child", "2026-11-26")) }
+
+        val first = store.pendingSync("d", maxRows = 3)
+        assertEquals(listOf("parent", "child"), first.targets.map { it.id })
+        assertEquals(1, first.logs.size)
+        store.applySyncResponse(first, SyncResponse(cursor = 1))
+        assertEquals(3, store.pendingCount)
+
+        val second = store.pendingSync("d", maxRows = 3)
+        assertTrue(second.targets.isEmpty())
+        assertEquals(3, second.logs.size)
+        assertTrue(second.logs.none { it.id == first.logs.single().id })
+        store.applySyncResponse(second, SyncResponse(cursor = 2))
+        assertEquals(0, store.pendingCount)
+    }
+
+    @Test
+    fun sync_takesTheServersCopyOfARowItSentEvenWhenItsStampIsOlder() {
+        val store = LocalStore()
+        // This device's clock runs a day ahead.
+        val ahead = target("task", "2026-11-26").copy(updatedAt = T0 + (24 * 60).minutes)
+        store.upsertTarget(ahead)
+        val sent = store.pendingSync("d")
+        store.applySyncResponse(sent, SyncResponse(cursor = 1, targets = listOf(ahead.copy(updatedAt = T0 + 5.minutes))))
+        assertEquals(T0 + 5.minutes, store.target("task")?.updatedAt)
+        assertEquals(0, store.pendingCount)
+    }
+
+    @Test
+    fun anUnreadableSnapshot_isSetAsideBeforeAnythingIsWrittenOverIt() {
+        val damaged = """{"targets":[{"id":"task","title":"Half a sna"""
+        val storage = InMemorySnapshotStorage(damaged)
+        val store = LocalStore(storage)
+        assertTrue(store.startedFromUnreadableSnapshot)
+        assertEquals(damaged, storage.backedUp)
+        assertTrue(store.isEmpty())
+
+        store.upsertTarget(target("new", "2026-11-26"))
+        assertNotEquals(damaged, storage.read())
+        assertEquals(damaged, storage.backedUp)
+
+        // A snapshot that reads fine is never copied anywhere.
+        val healthy = InMemorySnapshotStorage(storage.read())
+        assertFalse(LocalStore(healthy).startedFromUnreadableSnapshot)
+        assertNull(healthy.backedUp)
+    }
 }

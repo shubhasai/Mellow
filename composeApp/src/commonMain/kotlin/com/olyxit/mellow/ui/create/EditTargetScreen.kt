@@ -3,6 +3,8 @@ package com.olyxit.mellow.ui.create
 import androidx.compose.foundation.layout.Column
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import kotlinx.coroutines.delay
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -72,6 +74,13 @@ fun EditTargetScreen(targetId: String) {
     var schedule by remember(targetId) { mutableStateOf(ScheduleDraft.fromTarget(target, children.size)) }
     var problems by remember(targetId) { mutableStateOf(listOf<String>()) }
     var confirmDelete by remember(targetId) { mutableStateOf(false) }
+    // "Tap again to delete" stays armed for a few seconds only, so a later stray tap is the first one again.
+    LaunchedEffect(confirmDelete) {
+        if (confirmDelete) {
+            delay(6_000)
+            confirmDelete = false
+        }
+    }
 
     val paused = target.pauses.any { it.end == null } || target.status == TargetStatus.PAUSED
     val archived = target.archivedAt != null || target.status == TargetStatus.ARCHIVED
@@ -102,6 +111,8 @@ fun EditTargetScreen(targetId: String) {
     SceneSheetScaffold(
         scene = sceneFor(target, evaluator),
         miloTargetId = target.id,
+        // Pulling the sheet down would throw away unsaved changes.
+        dismissible = false,
         bottomBar = {
             PrimaryButton("Save changes", {
                 val updated = edited()

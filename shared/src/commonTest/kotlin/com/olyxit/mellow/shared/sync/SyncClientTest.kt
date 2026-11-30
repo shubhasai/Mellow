@@ -1,5 +1,6 @@
 package com.olyxit.mellow.shared.sync
 
+import com.olyxit.mellow.shared.model.TargetLog
 import com.olyxit.mellow.shared.engine.T0
 import com.olyxit.mellow.shared.engine.UTC
 import com.olyxit.mellow.shared.model.SyncRequest
@@ -139,5 +140,72 @@ class SyncClientTest {
         client.sync()
         assertTrue(reading.id in uploadedLogIds)
         assertEquals(0, store.heldBackHealthCount)
+    }
+
+    /** A store with one parent, [parts] tasks under it (queued before the parent) and [logCount] logs. */
+    private fun bigStore(parts: Int, logCount: Int): LocalStore {
+        val store = LocalStore()
+        store.upsertTargets((1..parts).map { Target(id = "part-$it", parentId = "root", title = "Part $it", startDate = today, updatedAt = T0) })
+        store.upsertTarget(Target(id = "root", title = "Root", startDate = today, updatedAt = T0))
+        store.upsertLogs((1..logCount).map { TargetLog(id = "log-$it", targetId = "root", value = 1.0, loggedAt = T0, localDate = today, updatedAt = T0) })
+        return store
+    }
+
+    @Test
+    fun aLargeOutboxGoesUpInBatchesUntilItIsEmpty() = runTest {
+        val store = bigStore(parts = 1_200, logCount = 4_300)
+        store.setAccountSetting("accountCharacter", "GIRL", T0)
+        val total = store.pendingCount
+        val requests = ArrayList<SyncRequest>()
+        val client = SyncClient(store, { _, _, body ->
+            val request = json.decodeFromString(SyncRequest.serializer(), body)
+            requests += request
+            TransportReply(200, json.encodeToString(SyncResponse.serializer(), SyncResponse(cursor = requests.size.toLong())))
+        }, "https://sync.example", idToken = { "t" })
+
+        assertEquals(SyncOutcome.Synced(uploaded = total - 1, downloaded = 0), client.sync())
+        assertEquals(0, store.pendingCount)
+        assertTrue(requests.all { it.targets.size + it.logs.size + it.settings.size <= LocalStore.SYNC_BATCH_ROWS })
+        assertEquals(6, requests.size)
+        // Tasks go first, a parent before its parts; logs wait until every task has gone up.
+        assertEquals("root", requests[0].targets.first().id)
+        assertTrue(requests[0].logs.isEmpty())
+        assertEquals(1_201, requests.sumOf { it.targets.size })
+        assertEquals(1, requests.sumOf { it.settings.size })
+        // Each round carries the cursor the round before it returned.
+        assertEquals(listOf(0L, 1L, 2L, 3L, 4L, 5L), requests.map { it.cursor })
+    }
+
+    @Test
+    fun aSyncThatStopsMakingProgressGivesUpInsteadOfLooping() = runTest {
+        val store = bigStore(parts = 0, logCount = 10)
+        var calls = 0
+        val client = SyncClient(store, { _, _, _ ->
+            calls++
+            // Every row is edited again while the request is on its way, so nothing can be cleared.
+            store.upsertLogs(store.logs().map { it.copy(value = it.value + 1, updatedAt = it.updatedAt + 1.minutes) })
+            store.upsertTarget(store.targets().single().let { it.copy(updatedAt = it.updatedAt + 1.minutes) })
+            TransportReply(200, json.encodeToString(SyncResponse.serializer(), SyncResponse(cursor = 1)))
+        }, "https://sync.example", idToken = { "t" })
+
+        assertTrue(client.sync() is SyncOutcome.Synced)
+        assertEquals(1, calls)
+        assertEquals(11, store.pendingCount)
+    }
+
+    @Test
+    fun aRequestTheServerFindsTooLargeIsRetriedInSmallerParts() = runTest {
+        val store = bigStore(parts = 0, logCount = 899)
+        val sizes = ArrayList<Int>()
+        val client = SyncClient(store, { _, _, body ->
+            val request = json.decodeFromString(SyncRequest.serializer(), body)
+            val rows = request.targets.size + request.logs.size
+            sizes += rows
+            if (rows > 300) TransportReply(413, "") else TransportReply(200, json.encodeToString(SyncResponse.serializer(), SyncResponse(cursor = 1)))
+        }, "https://sync.example", idToken = { "t" })
+
+        assertEquals(SyncOutcome.Synced(uploaded = 900, downloaded = 0), client.sync())
+        assertEquals(listOf(900, 450, 225, 225, 225, 225), sizes)
+        assertEquals(0, store.pendingCount)
     }
 }
