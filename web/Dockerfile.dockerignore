@@ -1,0 +1,11 @@
+.git
+.gradle
+.kotlin
+**/build
+iosApp
+kotlin-js-store
+local.properties
+*.md
+# Live Firebase configs are written at container start or are not used by the web build.
+composeApp/google-services.json
+composeApp/src/wasmJsMain/resources/firebase-config.js
