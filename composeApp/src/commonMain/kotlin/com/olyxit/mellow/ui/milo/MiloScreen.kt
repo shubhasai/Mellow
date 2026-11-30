@@ -1,6 +1,7 @@
 package com.olyxit.mellow.ui.milo
 
 import com.olyxit.mellow.shared.store.ChatOutcome
+import com.olyxit.mellow.canFocusFieldsItself
 import com.olyxit.mellow.isOnline
 import com.olyxit.mellow.shared.ai.AiActionType
 import androidx.compose.foundation.layout.Arrangement
@@ -112,6 +113,11 @@ fun MiloScreen(
     var listening by remember { mutableStateOf(false) }
     var voiceNote by remember { mutableStateOf<String?>(null) }
     val focusRequester = remember { FocusRequester() }
+
+    /** Puts the cursor in the input, where the platform can do that and still open a keyboard. */
+    fun focusInput() {
+        if (canFocusFieldsItself()) runCatching { focusRequester.requestFocus() }
+    }
     val focusManager = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
     val scroll = rememberScrollState()
@@ -181,12 +187,12 @@ fun MiloScreen(
     fun openPast(record: com.olyxit.mellow.shared.store.ChatRecord) {
         if (isBusy()) return
         session.openFrom(record, app.chatHistory(all = true).filter { it.thread == record.thread })
-        runCatching { focusRequester.requestFocus() }
+        focusInput()
     }
 
     fun prefillInput(text: String) {
         input = TextFieldValue(text, TextRange(text.length))
-        runCatching { focusRequester.requestFocus() }
+        focusInput()
     }
 
     fun toggleVoice() {
@@ -220,12 +226,12 @@ fun MiloScreen(
         when {
             reopen != null -> {
                 session.openFrom(reopen, app.chatHistory(all = true).filter { it.thread == reopen.thread })
-                runCatching { focusRequester.requestFocus() }
+                focusInput()
             }
             !prefill.isNullOrBlank() -> send(prefill, forceDeep = deep)
             // Opened from a mic button: start listening, and leave the keyboard down.
             startVoice && voiceAvailable() -> toggleVoice()
-            else -> runCatching { focusRequester.requestFocus() }
+            else -> focusInput()
         }
     }
     DisposableEffect(Unit) { onDispose { if (listening) stopVoice() } }
@@ -383,7 +389,7 @@ fun MiloScreen(
                     onBuildPlan = {
                         if (typed.isNotEmpty()) send(typed, forceDeep = true) else {
                             planMode = true
-                            runCatching { focusRequester.requestFocus() }
+                            focusInput()
                         }
                     }
                 )
