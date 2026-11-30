@@ -93,35 +93,66 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     /** Photos on notes: kept on this device, queued, and moved to and from storage with each sync. */
     val media: MediaSync = createMediaSync()
 
-    // The three preferences below are kept on this device (never synced) and survive a restart.
+    // The preferences below belong to the account: they sync with it, so every device signed in
+    // behaves the same way. Reading one subscribes the caller, because a sync can change it.
 
-    private var miloVoiceState by mutableStateOf(saved(KEY_VOICE, MiloVoice.A_LITTLE))
+    /** An account preference, or the copy an earlier build kept on this device until [start] moves it. */
+    private fun pref(key: String): String? {
+        revision
+        return store.accountSetting(key) ?: store.setting(key)?.takeIf { it.isNotBlank() }
+    }
+
+    private fun setPref(key: String, value: String) {
+        store.setAccountSetting(key, value, now())
+        revision++
+    }
+
+    private inline fun <reified T : Enum<T>> enumPref(key: String, default: T): T =
+        pref(key)?.let { name -> enumValues<T>().firstOrNull { it.name == name } } ?: default
+
     var miloVoice: MiloVoice
-        get() = miloVoiceState
-        set(value) {
-            miloVoiceState = value
-            store.setSetting(KEY_VOICE, value.name)
-        }
+        get() = enumPref(KEY_VOICE, MiloVoice.A_LITTLE)
+        set(value) = setPref(KEY_VOICE, value.name)
 
-    private var consentState by mutableStateOf(saved(KEY_CONSENT, CloudConsent.ASK))
     var consent: CloudConsent
-        get() = consentState
+        get() = enumPref(KEY_CONSENT, CloudConsent.ASK)
         set(value) {
-            consentState = value
+            setPref(KEY_CONSENT, value.name)
             milo.consent = value
-            store.setSetting(KEY_CONSENT, value.name)
         }
-
-    private var modelChoiceState by mutableStateOf(saved(KEY_MODEL, ModelChoice.AUTO))
 
     /** Which model Milo uses: Auto, or the user's override. */
     var modelChoice: ModelChoice
-        get() = modelChoiceState
+        get() = enumPref(KEY_MODEL, ModelChoice.AUTO)
         set(value) {
-            modelChoiceState = value
+            setPref(KEY_MODEL, value.name)
             milo.modelChoice = value
-            store.setSetting(KEY_MODEL, value.name)
         }
+
+    /**
+     * Earlier builds kept these preferences on the device only. Moves them onto the account once,
+     * before anything reads them. A choice already on the account wins, and so does a choice made
+     * on another device when this one first syncs (see [LocalStore.moveSettingToAccount]).
+     */
+    private fun moveDeviceSettingsToAccount() {
+        // The health answer was a flag plus the store's own switch; it becomes one on/off value.
+        if (store.accountSetting(KEY_HEALTH_UPLOAD) == null && (store.syncHealthData || store.setting(KEY_HEALTH_UPLOAD_ASKED) == DONE)) {
+            store.setSetting(KEY_HEALTH_UPLOAD, if (store.syncHealthData) ON else OFF)
+        }
+        if (store.setting(KEY_HEALTH_UPLOAD_ASKED) != null) store.setSetting(KEY_HEALTH_UPLOAD_ASKED, "")
+        listOf(KEY_VOICE, KEY_CONSENT, KEY_MODEL, KEY_AUTO_SYNC, KEY_HEALTH_UPLOAD).forEach { store.moveSettingToAccount(it) }
+    }
+
+    /**
+     * Hands the account's preferences to the parts that keep their own copy (Milo, and the store's
+     * rule for health readings). Call after anything that can change them underneath: a sync, or
+     * the account's data leaving this device at sign-out.
+     */
+    fun applyAccountSettings() {
+        milo.consent = consent
+        milo.modelChoice = modelChoice
+        if (store.syncHealthData != healthUpload) store.syncHealthData = healthUpload
+    }
 
     /**
      * Who stands in the scenes for this account: one of the fixed characters. The choice belongs
@@ -159,8 +190,8 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     }
 
     init {
-        milo.consent = consentState
-        milo.modelChoice = modelChoiceState
+        moveDeviceSettingsToAccount()
+        applyAccountSettings()
         // Automatic sync: a few seconds after the last change, upload what is waiting.
         scope.launch {
             snapshotFlow { revision }.drop(1).collectLatest { at ->
@@ -171,25 +202,19 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         }
     }
 
-    private inline fun <reified T : Enum<T>> saved(key: String, default: T): T =
-        store.setting(key)?.let { name -> enumValues<T>().firstOrNull { it.name == name } } ?: default
-
-    private var healthUploadState by mutableStateOf(store.syncHealthData)
+    /** Whether health readings may be shared across devices. One answer for the account, on every device. */
     var healthUpload: Boolean
-        get() = healthUploadState
+        get() = pref(KEY_HEALTH_UPLOAD) == ON
         set(value) {
-            healthUploadState = value
-            store.syncHealthData = value
             // Any answer, from the one-time ask or from Settings, settles the question.
-            healthUploadAsked = true
-            store.setSetting(KEY_HEALTH_UPLOAD_ASKED, DONE)
-            revision++
+            setPref(KEY_HEALTH_UPLOAD, if (value) ON else OFF)
+            store.syncHealthData = value
             if (value) scope.launch { autoSyncNow(force = true) }
         }
 
-    /** Whether the user has already been asked (or decided in Settings) about sharing health readings. */
-    var healthUploadAsked by mutableStateOf(store.setting(KEY_HEALTH_UPLOAD_ASKED) == DONE || store.syncHealthData)
-        private set
+    /** Whether the user has already been asked (or decided in Settings, on any device) about sharing health readings. */
+    val healthUploadAsked: Boolean
+        get() = pref(KEY_HEALTH_UPLOAD) != null
 
     /** Health readings waiting on this device because sharing them is off. */
     val healthReadingsKeptHere: Int
@@ -405,14 +430,14 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
 
     /**
      * Whether changes upload on their own: null until the user has answered the one-time ask
-     * (Milo's bubble on Home), then their choice. Kept on this device; Settings can change it.
+     * (Milo's bubble on Home), then their choice. It belongs to the account, so a device that
+     * signs in to an account with this on backs up on its own from its first sync.
      */
-    var autoSync by mutableStateOf(store.setting(KEY_AUTO_SYNC)?.let { it == ON })
-        private set
+    val autoSync: Boolean?
+        get() = pref(KEY_AUTO_SYNC)?.let { it == ON }
 
     fun chooseAutoSync(on: Boolean) {
-        autoSync = on
-        store.setSetting(KEY_AUTO_SYNC, if (on) ON else "off")
+        setPref(KEY_AUTO_SYNC, if (on) ON else OFF)
         if (on) scope.launch { autoSyncNow(force = true) } else retryJob?.cancel()
     }
 
@@ -458,6 +483,8 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             }
             SyncOutcome.NotSignedIn -> syncProblem = null
         }
+        // A sync can bring preferences another device changed.
+        applyAccountSettings()
         // Photos travel beside the rows: send what is waiting and delete what was removed. A
         // failure keeps them queued for the next sync.
         if (outcome is SyncOutcome.Synced) {
@@ -569,7 +596,9 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         private const val KEY_HEALTH_UPLOAD_ASKED = "healthUploadAsked"
         private const val KEY_AUTO_SYNC = "autoSync"
         private const val KEY_LAST_SYNC = "lastSyncedAt"
+        private const val KEY_HEALTH_UPLOAD = "healthUpload"
         private const val ON = "on"
+        private const val OFF = "off"
         private const val AUTO_SYNC_QUIET_MS = 4_000L
         private const val AUTO_SYNC_RETRY_MS = 30_000L
         private const val AUTO_SYNC_RETRY_MAX_MS = 300_000L
