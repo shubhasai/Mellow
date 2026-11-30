@@ -134,11 +134,10 @@ object HybridRouter {
             ExecutionBadge(Engine.CLOUD_GEMINI, Route.CLOUD_FALLBACK, "☁️ Cloud · fallback")
         else -> {
             val engine = if (platform == Platform.IOS) Engine.APPLE_FOUNDATION_MODELS else Engine.GEMINI_NANO
-            when {
-                trimmed -> ExecutionBadge(engine, Route.ON_DEVICE_TRIMMED, "⚡ On-device · trimmed")
-                engine == Engine.APPLE_FOUNDATION_MODELS -> ExecutionBadge(engine, Route.ON_DEVICE, "⚡ On-device · Apple Intelligence")
-                else -> ExecutionBadge(engine, Route.ON_DEVICE, "⚡ On-device · Gemini Nano")
-            }
+            // A shortened prompt is a detail for the Debug screen (the route), not for the label.
+            val route = if (trimmed) Route.ON_DEVICE_TRIMMED else Route.ON_DEVICE
+            val label = if (engine == Engine.APPLE_FOUNDATION_MODELS) "⚡ On-device · Apple Intelligence" else "⚡ On-device · Gemini Nano"
+            ExecutionBadge(engine, route, label)
         }
     }
 

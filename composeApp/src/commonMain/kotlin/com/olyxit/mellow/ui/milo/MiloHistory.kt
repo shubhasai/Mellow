@@ -45,6 +45,7 @@ private fun outcomeWords(record: ChatRecord): String? = when (record.outcome) {
  */
 @Composable
 internal fun HistoryExchange(record: ChatRecord, taskTitle: String? = null, compact: Boolean = false) {
+    val today = LocalAppState.current.today()
     Well {
         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             if (taskTitle != null) Text("About $taskTitle", style = MellowTheme.type.label)
@@ -61,6 +62,16 @@ internal fun HistoryExchange(record: ChatRecord, taskTitle: String? = null, comp
                     record.findings.forEach { f ->
                         Text("· ${f.fact}", style = MellowTheme.type.bodySmall.copy(color = MellowColors.Label))
                         f.suggestion?.let { Text("  $it", style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)) }
+                    }
+                }
+            }
+            if (!compact && record.logs.isNotEmpty()) {
+                Column(Modifier.padding(top = 4.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    record.logs.forEach { line ->
+                        Text(
+                            "· ${line.title}, ${line.amount}" + (line.time?.let { " at ${clockLabel(it)}" } ?: "") + ", ${relativeDay(line.date, today).lowercase()}",
+                            style = MellowTheme.type.bodySmall.copy(color = MellowColors.Label)
+                        )
                     }
                 }
             }

@@ -16,6 +16,7 @@ import com.olyxit.mellow.shared.store.LocalStore
 import com.olyxit.mellow.shared.store.UndoBatch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Instant
 import kotlinx.datetime.LocalDate
 import kotlinx.datetime.TimeZone
@@ -67,8 +68,27 @@ data class MiloTurn(
     val historyId: String? = null,
     /** For a review question: what the logs show, most useful first, worked out without a model. */
     val findings: List<Finding> = emptyList(),
-    /** The reply was put together from [findings] on this device, without a language model. */
-    val answeredLocally: Boolean = false
+    /** The reply was put together from [findings] or [logs] on this device, not written by a model. */
+    val answeredLocally: Boolean = false,
+    /** For a "show my logs" question: the logs, newest first. */
+    val logs: List<LogLine> = emptyList(),
+    /** What kind of look-back this was, if any. */
+    val lookBack: LookBackKind? = null,
+    /** Says where a locally made reply came from, shown under it. */
+    val localNote: String? = null,
+    /** The prompt was shortened to fit the model, for the Debug screen. */
+    val trimmed: Boolean = false
+)
+
+/** A look-back worked out before any model is involved. */
+private class LookBack(
+    val kind: LookBackKind,
+    val findings: List<Finding> = emptyList(),
+    val logs: List<LogLine> = emptyList(),
+    val focusTargetId: String? = null,
+    val logRange: LogRange? = null,
+    /** Set when the answer is always made here, whatever the route ("more", "every task", logs). */
+    val localReply: String? = null
 )
 
 /**
@@ -114,26 +134,32 @@ class Milo(
         val turnConsent = if (allowCloudOnce && consent == CloudConsent.ASK) CloudConsent.ALWAYS else consent
         val decision = HybridRouter.decide(deep, turnConsent, online, platform, config, modelChoice)
         val mode = decision.mode
-        if (decision.blocked != null || mode == null) {
-            val block = decision.blocked ?: RouteBlock.NEEDS_CONNECTION
-            return MiloTurn(reply = HybridRouter.blockedMessage(block, deep), blocked = block)
-        }
 
         val at = now()
         val today = today(at)
         val evaluator = store.evaluator()
-        // A review question gets findings worked out from the logs, so the answer rests on real numbers.
-        val review = !deep && revising.isEmpty() && ReviewQuestion.matches(message)
-        val findings = if (review) findingsFor(evaluator, message, scope, targetId, today) else emptyList()
-        // The draft as it stands: later writes to the same target win, removed parts are gone.
-        val draftTargets = LinkedHashMap<String, com.olyxit.mellow.shared.model.Target>()
-            .apply { revising.forEach { action -> action.targetWrites.forEach { put(it.id, it) } } }
-            .values.filter { !it.isDeleted }
         val historyKey = if (scope == ChatScope.TARGET_SCOPED) "target:$targetId" else "global"
         // After a restart the last exchanges come back from the history kept on this device.
         val history = histories.getOrPut(historyKey) {
             ArrayDeque(store.chatHistory(historyKey).takeLast(2).map { ChatTurn(it.message, it.reply) })
         }
+
+        // Looking back (a review, its follow-ups, the logs) rests on numbers worked out here.
+        val lookBack = if (deep || revising.isNotEmpty()) null else lookBackFor(message, scope, targetId, evaluator, today, historyKey, at)
+        // A small on-device model rewrites findings into something vaguer or simply wrong, so only
+        // the cloud model gets to word a review; everything else is answered from the findings.
+        if (lookBack != null && (lookBack.localReply != null || decision.blocked != null || mode != InferenceMode.ONLY_IN_CLOUD)) {
+            return answerLocally(message, lookBack, lookBack.localReply ?: composeReview(lookBack.findings), historyKey, history, at, LOCAL_NOTE)
+        }
+        if (decision.blocked != null || mode == null) {
+            val block = decision.blocked ?: RouteBlock.NEEDS_CONNECTION
+            return MiloTurn(reply = HybridRouter.blockedMessage(block, deep), blocked = block)
+        }
+        val findings = lookBack?.findings.orEmpty()
+        // The draft as it stands: later writes to the same target win, removed parts are gone.
+        val draftTargets = LinkedHashMap<String, com.olyxit.mellow.shared.model.Target>()
+            .apply { revising.forEach { action -> action.targetWrites.forEach { put(it.id, it) } } }
+            .values.filter { !it.isDeleted }
         val prompt = PromptBuilder.build(
             evaluator,
             PromptRequest(scope, message, today, decision.inputTokenBudget, targetId, history.toList(), deep, draftTargets, findings)
@@ -160,8 +186,8 @@ class Milo(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            // A review can still be answered from the findings alone; nothing leaves the device.
-            if (findings.isNotEmpty()) return answerLocally(message, findings, historyKey, history, at, prompt.estimatedTokens)
+            // A review can still be answered from the findings alone.
+            if (lookBack != null) return answerLocally(message, lookBack, composeReview(lookBack.findings), historyKey, history, at, LOCAL_NOTE)
             if (e !is InferenceException) throw e
             val text = when (e.kind) {
                 InferenceException.Kind.ON_DEVICE_UNAVAILABLE ->
@@ -186,9 +212,13 @@ class Milo(
 
         // Never let the model claim a change that the executor refused.
         val nothingAccepted = plan.auto.isEmpty() && plan.pending.isEmpty() && plan.rejected.isNotEmpty()
+        // A cloud review that quotes nothing from the findings was not written from them: set it aside.
+        val titles = findings.mapNotNull { f -> f.targetId?.let { evaluator.target(it)?.title } }
+        val setAside = lookBack != null && plan.auto.isEmpty() && plan.pending.isEmpty() &&
+            !ReviewGuard.grounded(parsed.response.reply, findings, titles)
         val reply = when {
             nothingAccepted -> plan.rejected.map { it.reason }.distinct().joinToString(" ") + " Nothing was changed."
-            findings.isNotEmpty() && parsed.response.reply.isBlank() && plan.auto.isEmpty() -> composeReview(findings)
+            setAside -> composeReview(findings)
             else -> parsed.response.reply.ifBlank { if (plan.auto.isNotEmpty()) "Done." else "I didn't catch anything to change." }
         }
         history.addLast(ChatTurn(message, reply))
@@ -205,15 +235,18 @@ class Milo(
             undoBatchId = batch?.id,
             proposed = plan.pending.map { it.summary },
             outcome = if (plan.pending.isNotEmpty()) ChatOutcome.PROPOSED else ChatOutcome.NONE,
-            model = badge.label.dropWhile { !it.isLetter() },
+            model = if (setAside) SET_ASIDE_LABEL else badge.label.dropWhile { !it.isLetter() },
             deep = deep,
-            findings = findings
+            findings = findings,
+            lookBack = lookBack?.kind,
+            focusTargetId = lookBack?.focusTargetId
         )
         store.recordChat(record)
 
         return MiloTurn(
             reply = reply,
-            badge = badge,
+            // The words shown were made here, so no model badge on them.
+            badge = if (setAside) null else badge,
             applied = plan.auto,
             undoBatchId = batch?.id,
             pending = plan.pending,
@@ -222,36 +255,143 @@ class Milo(
             rawModelText = result.text,
             droppedActions = parsed.droppedActions,
             historyId = record.id,
-            findings = findings
+            findings = findings,
+            answeredLocally = setAside,
+            lookBack = lookBack?.kind,
+            localNote = if (setAside) SET_ASIDE_NOTE else null,
+            trimmed = prompt.trimmed
         )
     }
 
     /**
-     * The findings for a review question: the task in focus, a listed task the message names,
-     * or everything.
+     * Works out a look-back for this message, or null when it is not one:
+     * - "show my logs" and the like: the logs, read back here;
+     * - right after a look-back, a short follow-up: "more" gives what was not shown yet, "every
+     *   task" a line on each item, and naming a task looks at that task;
+     * - a review question: findings for the task in focus, a task the message names, or everything.
      */
-    private fun findingsFor(evaluator: TargetEvaluator, message: String, scope: ChatScope, targetId: String?, today: LocalDate): List<Finding> {
-        val focus = targetId?.takeIf { scope == ChatScope.TARGET_SCOPED && evaluator.target(it) != null }
-            ?: evaluator.targets
-                .filter { it.status != TargetStatus.ARCHIVED && PromptBuilder.namedIn(message, it.title) }
-                .maxByOrNull { it.title.length }?.id
-        return if (focus != null) {
-            InsightEngine.forTarget(evaluator, focus, today, timeZone)
-        } else {
-            InsightEngine.overall(evaluator, today, timeZone)
+    private fun lookBackFor(
+        message: String,
+        scope: ChatScope,
+        targetId: String?,
+        evaluator: TargetEvaluator,
+        today: LocalDate,
+        historyKey: String,
+        at: Instant
+    ): LookBack? {
+        ReviewQuestion.logsRequest(message)?.let { range ->
+            val (lines, total) = LogDigest.lines(evaluator, range, today, timeZone, if (range == LogRange.RECENT) 10 else 30)
+            return LookBack(LookBackKind.LOGS, logs = lines, logRange = range, localReply = LogDigest.reply(range, lines, total))
+        }
+
+        val scoped = targetId?.takeIf { scope == ChatScope.TARGET_SCOPED && evaluator.target(it) != null }
+        val previous = store.chatHistory(historyKey).lastOrNull()
+            ?.takeIf { it.lookBack != null && at - it.at <= FOLLOW_UP_WINDOW }
+        val followUp = ReviewQuestion.followUp(message)
+        if (previous != null) {
+            when (followUp) {
+                FollowUp.MORE -> return more(previous, evaluator, today)
+                FollowUp.ALL -> if (scoped == null) return rundown(evaluator, today)
+                null -> Unit
+            }
+            val named = namedTarget(evaluator, message)
+            if (named != null && !ReviewQuestion.isInstruction(ReviewQuestion.normalise(message))) {
+                return LookBack(LookBackKind.REVIEW, InsightEngine.forTarget(evaluator, named, today, timeZone), focusTargetId = named)
+            }
+        }
+        if (!ReviewQuestion.matches(message)) return null
+        if (followUp == FollowUp.ALL && scoped == null) return rundown(evaluator, today)
+        val focus = scoped ?: namedTarget(evaluator, message)
+        val findings = if (focus != null) InsightEngine.forTarget(evaluator, focus, today, timeZone) else InsightEngine.overall(evaluator, today, timeZone)
+        return LookBack(LookBackKind.REVIEW, findings, focusTargetId = focus)
+    }
+
+    /** The longest listed title the message names, if any. */
+    private fun namedTarget(evaluator: TargetEvaluator, message: String): String? =
+        evaluator.targets
+            .filter { it.status != TargetStatus.ARCHIVED && PromptBuilder.namedIn(message, it.title) }
+            .maxByOrNull { it.title.length }?.id
+
+    /** "More": whatever the previous look-back did not show yet. */
+    private fun more(previous: ChatRecord, evaluator: TargetEvaluator, today: LocalDate): LookBack {
+        val shown = previous.findings.map { it.fact }.toSet()
+        return when (previous.lookBack) {
+            LookBackKind.LOGS -> {
+                val range = previous.logRange ?: LogRange.RECENT
+                // Everything shown so far in this run of "more", so each one moves further back.
+                val already = previous.logs.size + (previous.logRange?.let { shownBefore(previous) } ?: 0)
+                val (lines, total) = LogDigest.lines(evaluator, range, today, timeZone, already + 15)
+                val fresh = lines.drop(already)
+                LookBack(
+                    LookBackKind.LOGS, logs = fresh, logRange = range,
+                    localReply = LogDigest.reply(range, fresh, total - already, earlier = true)
+                )
+            }
+            LookBackKind.RUNDOWN -> {
+                val all = InsightEngine.rundown(evaluator, today, timeZone, limit = 200)
+                val fresh = all.lines.filter { it.fact !in shown }.take(RUNDOWN_LIMIT)
+                val left = all.lines.count { it.fact !in shown } - fresh.size
+                val reply = when {
+                    fresh.isEmpty() -> "That covers every item."
+                    left > 0 -> "A line on ${fresh.size} more items. $left more are not shown; ask for more to see them."
+                    else -> "A line on the remaining ${fresh.size} items."
+                }
+                LookBack(LookBackKind.RUNDOWN, fresh, localReply = reply)
+            }
+            else -> {
+                val focus = previous.focusTargetId?.takeIf { evaluator.target(it) != null }
+                val all = if (focus != null) {
+                    InsightEngine.forTarget(evaluator, focus, today, timeZone, limit = 12)
+                } else {
+                    InsightEngine.overall(evaluator, today, timeZone, limit = 12)
+                }
+                // Facts already quoted in the reply or shown on the card are not repeated.
+                val fresh = all.filter { it.fact !in shown && !previous.reply.contains(it.fact) }.take(InsightEngine.MAX_FINDINGS)
+                val reply = if (fresh.isEmpty()) {
+                    if (focus == null) "That is everything that stands out right now. Ask about every task for a line on each."
+                    else "That is everything that stands out about ${evaluator.target(focus)?.title ?: "it"} right now."
+                } else {
+                    composeReview(fresh)
+                }
+                LookBack(LookBackKind.REVIEW, fresh, focusTargetId = focus, localReply = reply)
+            }
         }
     }
 
-    /** A review answered without a model: no badge, nothing sent anywhere. */
+    /** Logs shown by the earlier answers in the same run of "more" before [record]. */
+    private fun shownBefore(record: ChatRecord): Int {
+        val thread = store.chatHistory(record.thread)
+        var i = thread.indexOfFirst { it.id == record.id } - 1
+        var count = 0
+        // Only while each earlier step was itself a logs answer followed by "more".
+        while (i >= 0 && thread[i].lookBack == LookBackKind.LOGS && thread[i + 1].reply.contains(" before those, ")) {
+            count += thread[i].logs.size
+            i--
+        }
+        return count
+    }
+
+    /** "Every task": a line on each tracked item, worked out here, never by a model. */
+    private fun rundown(evaluator: TargetEvaluator, today: LocalDate): LookBack {
+        val r = InsightEngine.rundown(evaluator, today, timeZone, limit = RUNDOWN_LIMIT)
+        val reply = when {
+            r.total == 0 -> "Nothing is being tracked right now."
+            r.lines.size == r.total -> if (r.total == 1) "A line on your one tracked item." else "A line on each of your ${r.total} tracked items."
+            else -> "A line on the ${r.lines.size} of your ${r.total} tracked items with the most to say, and ${r.total - r.lines.size} more; ask for more to see them."
+        }
+        return LookBack(LookBackKind.RUNDOWN, r.lines, localReply = reply)
+    }
+
+    /** A look-back answered here: no model badge, and nothing sent anywhere. */
     private fun answerLocally(
         message: String,
-        findings: List<Finding>,
+        lookBack: LookBack,
+        reply: String,
         historyKey: String,
         history: ArrayDeque<ChatTurn>,
         at: Instant,
-        estimatedTokens: Int
+        note: String
     ): MiloTurn {
-        val reply = composeReview(findings)
         history.addLast(ChatTurn(message, reply))
         while (history.size > 2) history.removeFirst()
         val record = ChatRecord(
@@ -261,15 +401,21 @@ class Milo(
             message = message,
             reply = reply,
             model = LOCAL_LABEL,
-            findings = findings
+            findings = lookBack.findings,
+            lookBack = lookBack.kind,
+            focusTargetId = lookBack.focusTargetId,
+            logRange = lookBack.logRange,
+            logs = lookBack.logs
         )
         store.recordChat(record)
         return MiloTurn(
             reply = reply,
-            estimatedPromptTokens = estimatedTokens,
             historyId = record.id,
-            findings = findings,
-            answeredLocally = true
+            findings = lookBack.findings,
+            answeredLocally = true,
+            logs = lookBack.logs,
+            lookBack = lookBack.kind,
+            localNote = note
         )
     }
 
@@ -320,22 +466,32 @@ class Milo(
     companion object {
         /** Shown in the history for a review answered from findings without a model. */
         const val LOCAL_LABEL = "On this device · from your logs"
+        const val SET_ASIDE_LABEL = "On this device · from your logs (cloud reply set aside)"
+
+        /** Shown under a reply made here. */
+        const val LOCAL_NOTE = "Worked out on this device from your logs. Nothing was sent."
+        const val SET_ASIDE_NOTE = "Worked out on this device from your logs. The cloud reply did not quote them, so it was set aside."
+
+        private val FOLLOW_UP_WINDOW = 6.hours
+        private const val RUNDOWN_LIMIT = 8
 
         /**
-         * A short, calm answer made from findings alone: the two most useful facts and, if there
-         * is one, a single suggestion. Used when no model can answer.
+         * A short, calm answer made from findings alone: two or three facts of different kinds,
+         * most useful first, and at most one suggestion, right after the fact it belongs to. The
+         * card under the reply carries the rest.
          */
         fun composeReview(findings: List<Finding>): String {
             if (findings.isEmpty()) return "There is not enough logged yet to look back on."
             val pool = findings.filter { it.kind != FindingKind.SNAPSHOT }.ifEmpty { findings }
-            // Two different kinds of thing read better than two of the same.
-            val first = pool.first()
-            val second = pool.drop(1).firstOrNull { it.kind != first.kind } ?: pool.getOrNull(1)
+            val picked = ArrayList<Finding>()
+            // Different kinds of thing first; then whatever is next, if the answer is still short.
+            for (f in pool) if (picked.size < 3 && picked.none { it.kind == f.kind }) picked += f
+            for (f in pool) if (picked.size < 2 && f !in picked) picked += f
             val parts = ArrayList<String>()
             var suggested = false
-            for (f in listOfNotNull(first, second)) {
+            for ((i, f) in picked.withIndex()) {
+                if (i == 2 && parts.sumOf { it.length } + f.fact.length > 360) break
                 parts += f.fact
-                // One suggestion at most, right after the fact it belongs to.
                 if (!suggested && f.suggestion != null) {
                     parts += f.suggestion
                     suggested = true

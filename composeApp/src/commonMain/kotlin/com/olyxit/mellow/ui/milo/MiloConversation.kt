@@ -31,6 +31,8 @@ import com.olyxit.mellow.shared.ai.ExecutionBadge
 import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.ai.RiskTier
+import com.olyxit.mellow.shared.ai.LogLine
+import com.olyxit.mellow.shared.ai.LookBackKind
 import com.olyxit.mellow.shared.ai.RouteBlock
 import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.SuggestedChange
@@ -45,6 +47,9 @@ import com.olyxit.mellow.ui.components.Well
 import com.olyxit.mellow.ui.components.glass
 import com.olyxit.mellow.ui.components.quietClickable
 import androidx.compose.runtime.getValue
+import com.olyxit.mellow.ui.LocalAppState
+import com.olyxit.mellow.ui.clockLabel
+import com.olyxit.mellow.ui.relativeDay
 import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
 
@@ -203,9 +208,12 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
         }
     )
 
+    if (turn.logs.isNotEmpty()) LogsCard(turn.logs)
+
     if (showFindings(turn)) {
         FindingsCard(
             turn.findings,
+            title = if (turn.lookBack == LookBackKind.RUNDOWN) "Each item" else "What your logs show",
             proposed = entry.proposedChanges,
             onChange = { actions.onSuggestedChange(entry, it) }
         )
@@ -237,7 +245,35 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
 
     turn.badge?.let { ModelBadge(it) }
     // Answered from the findings alone: say where, as plainly as the badge would.
-    if (turn.answeredLocally) Muted("Worked out on this device from your logs. Nothing was sent.")
+    // Made here rather than by a model: say where, as plainly as the badge would.
+    turn.localNote?.let { Muted(it) }
+}
+
+/** The logs a "show my logs" question asked for, in the same quiet card, grouped by day. */
+@Composable
+internal fun LogsCard(logs: List<LogLine>) {
+    val today = LocalAppState.current.today()
+    Column(
+        Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Text("Your logs", style = MellowTheme.type.label)
+        logs.groupBy { it.date }.forEach { (day, lines) ->
+            Text(relativeDay(day, today), style = MellowTheme.type.label.copy(color = MellowColors.Muted), modifier = Modifier.padding(top = 6.dp))
+            lines.forEach { line -> LogLineRow(line) }
+        }
+    }
+}
+
+@Composable
+internal fun LogLineRow(line: LogLine) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalAlignment = Alignment.Top) {
+        Text(line.title, style = MellowTheme.type.body, modifier = Modifier.weight(1f))
+        Text(
+            listOfNotNull(line.amount, line.time?.let(::clockLabel)).joinToString(" · "),
+            style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted)
+        )
+    }
 }
 
 /** Worth a card unless it would only repeat the reply word for word with nothing to tap. */
@@ -250,12 +286,17 @@ private fun showFindings(turn: MiloTurn): Boolean =
  * that edit as a normal card to confirm. Nothing changes from here without that second tap.
  */
 @Composable
-internal fun FindingsCard(findings: List<Finding>, proposed: Set<String> = emptySet(), onChange: ((SuggestedChange) -> Unit)? = null) {
+internal fun FindingsCard(
+    findings: List<Finding>,
+    proposed: Set<String> = emptySet(),
+    title: String = "What your logs show",
+    onChange: ((SuggestedChange) -> Unit)? = null
+) {
     Column(
         Modifier.fillMaxWidth().clip(RoundedCornerShape(24.dp)).background(MellowColors.Well).padding(18.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        Text("What your logs show", style = MellowTheme.type.label)
+        Text(title, style = MellowTheme.type.label)
         findings.forEach { f ->
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 Text(f.fact, style = MellowTheme.type.body)

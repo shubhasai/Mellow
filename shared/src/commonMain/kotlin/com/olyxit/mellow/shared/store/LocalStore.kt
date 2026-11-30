@@ -1,5 +1,8 @@
 package com.olyxit.mellow.shared.store
 
+import com.olyxit.mellow.shared.ai.LogLine
+import com.olyxit.mellow.shared.ai.LogRange
+import com.olyxit.mellow.shared.ai.LookBackKind
 import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.TargetEvaluator
 import com.olyxit.mellow.shared.model.LogIds
@@ -86,7 +89,14 @@ data class ChatRecord(
     val model: String? = null,
     val deep: Boolean = false,
     /** For a review question: what the logs showed at the time. */
-    val findings: List<Finding> = emptyList()
+    val findings: List<Finding> = emptyList(),
+    /** Set when this turn looked back, so a short follow-up ("more", "every task") carries on from it. */
+    val lookBack: LookBackKind? = null,
+    /** The task a look-back was about; null for everything. */
+    val focusTargetId: String? = null,
+    /** For a "show my logs" answer: which logs, and the lines shown. */
+    val logRange: LogRange? = null,
+    val logs: List<LogLine> = emptyList()
 )
 
 @Serializable

@@ -107,7 +107,11 @@ class AiLayerTest {
         assertEquals(Engine.APPLE_FOUNDATION_MODELS, apple.engine)
         assertEquals("⚡ On-device · Apple Intelligence", apple.label)
         assertEquals("⚡ On-device · Gemini Nano", HybridRouter.badge(InferenceSource.ON_DEVICE, Platform.WEB, false, false).label)
-        assertEquals(Route.ON_DEVICE_TRIMMED, HybridRouter.badge(InferenceSource.ON_DEVICE, Platform.ANDROID, false, true).route)
+        val trimmed = HybridRouter.badge(InferenceSource.ON_DEVICE, Platform.ANDROID, false, true)
+        assertEquals(Route.ON_DEVICE_TRIMMED, trimmed.route)
+        // A shortened prompt is for the Debug screen; the label stays the plain engine name.
+        assertEquals("⚡ On-device · Gemini Nano", trimmed.label)
+        assertEquals("⚡ On-device · Apple Intelligence", HybridRouter.badge(InferenceSource.ON_DEVICE, Platform.IOS, false, true).label)
         assertEquals(Route.CLOUD_FALLBACK, HybridRouter.badge(InferenceSource.IN_CLOUD, Platform.ANDROID, false, false).route)
         assertEquals("☁️ Cloud · deep", HybridRouter.badge(InferenceSource.IN_CLOUD, Platform.WEB, true, false).label)
     }
@@ -518,7 +522,7 @@ class AiLayerTest {
         val cloud = FakeBridge { InferenceResult("""{"reply":"Nothing to log.","actions":[]}""", InferenceSource.IN_CLOUD) }
         val milo = Milo(store, cloud, Platform.ANDROID, now = { now }, timeZone = UTC)
         milo.consent = CloudConsent.ALWAYS
-        val turn = milo.send("How is my week?")
+        val turn = milo.send("How much is left in Food?")
         assertEquals(InferenceMode.PREFER_ON_DEVICE, cloud.requests.single().mode)
         assertEquals("☁️ Cloud · fallback", turn.badge?.label)
         assertNull(turn.undoBatchId)
@@ -651,10 +655,10 @@ class AiLayerTest {
         val bridge = FakeBridge { InferenceResult("""{"mentions":[],"actions":[],"reply":"You are on track."}""", InferenceSource.ON_DEVICE) }
         val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
 
-        val turn = milo.send("How is my week?")
+        val turn = milo.send("How much is left in Food?")
         val kept = store.chatHistory("global").single()
         assertEquals(turn.historyId, kept.id)
-        assertEquals("How is my week?", kept.message)
+        assertEquals("How much is left in Food?", kept.message)
         assertEquals("You are on track.", kept.reply)
         assertEquals("On-device · Apple Intelligence", kept.model)
 
@@ -662,7 +666,7 @@ class AiLayerTest {
         val reopened = LocalStore(storage)
         assertEquals(1, reopened.chatHistory().size)
         val second = FakeBridge { request ->
-            assertTrue("The user said \"How is my week?\"" in request.prompt)
+            assertTrue("The user said \"How much is left in Food?\"" in request.prompt)
             InferenceResult("""{"mentions":[],"actions":[],"reply":"Still on track."}""", InferenceSource.ON_DEVICE)
         }
         Milo(reopened, second, Platform.IOS, now = { now }, timeZone = UTC).send("And now?")
@@ -670,7 +674,7 @@ class AiLayerTest {
 
         // Nothing about it is in what gets uploaded, and signing out removes it.
         val upload = reopened.pendingSync("device")
-        assertTrue(upload.targets.none { "How is my week" in it.toString() } && upload.logs.none { "How is my week" in it.toString() })
+        assertTrue(upload.targets.none { "How much is left in Food" in it.toString() } && upload.logs.none { "How much is left in Food" in it.toString() })
         reopened.setChatOutcome(turn.historyId!!, com.olyxit.mellow.shared.store.ChatOutcome.UNDONE)
         assertEquals(com.olyxit.mellow.shared.store.ChatOutcome.UNDONE, reopened.chatHistory().first().outcome)
         reopened.clearForFreshPull()
@@ -684,8 +688,26 @@ class AiLayerTest {
         listOf(
             "How am I doing?", "how’s it going with Vitamin D", "What do you notice?", "Any suggestions?",
             "How can I improve?", "Why do I keep missing Vitamin D?", "Review my week", "Suggest an improvement",
-            "How am I doing on this?", "am I on track", "Any patterns in my sleep?"
+            "How am I doing on this?", "am I on track", "Any patterns in my sleep?",
+            // From a real transcript, loose grammar included.
+            "Hey Milo tell me your findings", "What do you notice?", "How was my week", "What productive my week was",
+            "what did you find", "How productive was I", "summary please", "summarise my month", "give me a report",
+            "any insights", "overview", "can u tell me ur findings"
         ).forEach { assertTrue(ReviewQuestion.matches(it), it) }
+        listOf("Can u tell my logs", "show my logs", "what did I log today", "recent logs", "What have I logged this week")
+            .forEach { assertNotNull(ReviewQuestion.logsRequest(it), it); assertFalse(ReviewQuestion.matches(it), it) }
+        assertEquals(LogRange.TODAY, ReviewQuestion.logsRequest("what did I log today"))
+        assertEquals(LogRange.WEEK, ReviewQuestion.logsRequest("What have I logged this week"))
+        assertEquals(LogRange.RECENT, ReviewQuestion.logsRequest("Can u tell my logs"))
+        assertNull(ReviewQuestion.logsRequest("Log 3 pages"))
+        assertNull(ReviewQuestion.logsRequest("Delete my last log"))
+        assertEquals(FollowUp.MORE, ReviewQuestion.followUp("Can u give me more details"))
+        assertEquals(FollowUp.MORE, ReviewQuestion.followUp("tell me more"))
+        assertEquals(FollowUp.MORE, ReviewQuestion.followUp("what else?"))
+        assertEquals(FollowUp.ALL, ReviewQuestion.followUp("Every task"))
+        assertEquals(FollowUp.ALL, ReviewQuestion.followUp("all of them"))
+        assertNull(ReviewQuestion.followUp("Spent 15 on lunch"))
+        assertNull(ReviewQuestion.followUp("What is due today?"))
         listOf(
             "What is due today?", "Spent 15 on lunch", "Log 3 pages", "Add a note: improve the form",
             "Build me a plan to improve my running", "Did 8 reps of bench at 60 kg", "Move Vitamin D to tomorrow", "hi", ""
@@ -693,29 +715,68 @@ class AiLayerTest {
     }
 
     @Test
-    fun milo_reviewQuestion_putsFindingsInThePromptAndReturnsThem() = runTest {
+    fun milo_cloudReview_putsFindingsInThePromptAndReturnsThem() = runTest {
         val storage = InMemorySnapshotStorage()
         val store = seededStore(storage)
-        val bridge = FakeBridge { InferenceResult("""{"mentions":[],"actions":[],"reply":"Mostly steady."}""", InferenceSource.ON_DEVICE) }
+        val bridge = FakeBridge { request ->
+            // A grounded reply: it quotes a number from the first finding.
+            val first = request.prompt.substringAfter("FINDINGS (most useful first):\n- ").substringBefore('\n')
+            val number = Regex("\\d+").findAll(first).map { it.value }.first { it.length >= 2 }
+            InferenceResult("""{"mentions":[],"actions":[],"reply":"About that: $number."}""", InferenceSource.IN_CLOUD)
+        }
         val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
+        milo.modelChoice = ModelChoice.CLOUD
 
         val turn = milo.send("How am I doing?")
         val prompt = bridge.requests.single().prompt
-        assertTrue("FINDINGS" in prompt)
+        assertEquals(InferenceMode.ONLY_IN_CLOUD, bridge.requests.single().mode)
         assertTrue("Answer only from FINDINGS" in prompt)
         assertTrue(turn.findings.isNotEmpty())
         assertTrue(prompt.contains(turn.findings.first().fact))
-        assertTrue(turn.estimatedPromptTokens <= 2500, "a review prompt must fit the on-device budget, was ${turn.estimatedPromptTokens}")
-        assertEquals("Mostly steady.", turn.reply)
+        assertTrue(turn.reply.startsWith("About that: "))
+        assertEquals("☁️ Cloud", turn.badge?.label)
         assertFalse(turn.answeredLocally)
 
         // The findings are kept with the exchange and survive a restart.
-        assertEquals(turn.findings, LocalStore(storage).chatHistory("global").single().findings)
+        val kept = LocalStore(storage).chatHistory("global").single()
+        assertEquals(turn.findings, kept.findings)
+        assertEquals(LookBackKind.REVIEW, kept.lookBack)
+    }
 
-        // A scoped review looks at that task only.
-        val scoped = milo.send("How am I doing on this?", scope = ChatScope.TARGET_SCOPED, targetId = "seed-meds-vitamin-d")
-        assertTrue(scoped.findings.isNotEmpty())
-        assertTrue(scoped.findings.all { it.targetId == "seed-meds-vitamin-d" })
+    @Test
+    fun milo_cloudReviewThatQuotesNothing_isSetAside() = runTest {
+        val store = seededStore()
+        val bridge = FakeBridge {
+            InferenceResult("""{"mentions":[],"actions":[],"reply":"Your week is steady. Daily Steps and Monthly Budget are both progressing well."}""", InferenceSource.IN_CLOUD)
+        }
+        val milo = Milo(store, bridge, Platform.IOS, now = { now }, timeZone = UTC)
+        milo.modelChoice = ModelChoice.CLOUD
+        val turn = milo.send("How was my week")
+        assertEquals(1, bridge.requests.size)
+        assertEquals(Milo.composeReview(turn.findings), turn.reply)
+        assertNull(turn.badge)
+        assertEquals(Milo.SET_ASIDE_NOTE, turn.localNote)
+        assertEquals(Milo.SET_ASIDE_LABEL, store.chatHistory("global").single().model)
+    }
+
+    @Test
+    fun reviewGuard_needsANumberFromTheFindings() {
+        val findings = listOf(
+            com.olyxit.mellow.shared.engine.Finding(
+                com.olyxit.mellow.shared.engine.FindingKind.FOLLOW_THROUGH, "x",
+                "Daily Steps: done 4 of the 6 days it was due since the first reading."
+            ),
+            com.olyxit.mellow.shared.engine.Finding(
+                com.olyxit.mellow.shared.engine.FindingKind.QUIET, "y",
+                "Nothing has been logged for Leg Day in 21 days; it was due 3 times in that stretch."
+            )
+        )
+        val titles = listOf("Daily Steps", "Leg Day")
+        assertTrue(ReviewGuard.grounded("Leg Day has been quiet for 21 days.", findings, titles))
+        assertTrue(ReviewGuard.grounded("Steps were done 4 of 6 days.", findings, titles))
+        assertFalse(ReviewGuard.grounded("Progress is steady. Two targets are still at the start.", findings, titles))
+        assertFalse(ReviewGuard.grounded("Daily Steps is progressing well.", findings, titles))
+        assertFalse(ReviewGuard.grounded("", findings, titles))
     }
 
     @Test
@@ -779,5 +840,96 @@ class AiLayerTest {
         val found = com.olyxit.mellow.shared.engine.InsightEngine.overall(store.evaluator(), today, UTC, limit = 20)
         assertTrue(found.isNotEmpty())
         assertTrue(found.none { '!' in it.fact || '!' in (it.suggestion ?: "") })
+    }
+
+    // ------------------------------------------------------------------ the iPhone transcript
+
+    @Test
+    fun transcript_onDeviceLookBacks_neverCallTheModel_andFollowUpsCarryTheThread() = runTest {
+        val storage = InMemorySnapshotStorage()
+        val store = seededStore(storage)
+        val device = FakeBridge { error("an on-device review must not reach the model") }
+        val milo = Milo(store, device, Platform.IOS, now = { now }, timeZone = UTC)
+
+        // 1, 2 and 4: answered from the findings on the device, the model never asked.
+        for (message in listOf("Hey Milo tell me your findings", "What do you notice?", "How was my week")) {
+            val turn = milo.send(message)
+            assertTrue(turn.answeredLocally, message)
+            assertNull(turn.badge, message)
+            assertEquals(Milo.LOCAL_NOTE, turn.localNote, message)
+            assertTrue(turn.findings.isNotEmpty(), message)
+            assertEquals(Milo.composeReview(turn.findings), turn.reply, message)
+            assertFalse("steady" in turn.reply || "No findings" in turn.reply, message)
+        }
+
+        // 3: the logs, read back from the store.
+        val logs = milo.send("Can u tell my logs")
+        assertEquals(LookBackKind.LOGS, logs.lookBack)
+        assertEquals(10, logs.logs.size)
+        assertTrue(logs.reply.startsWith("Your 10 most recent logs, across "), logs.reply)
+        assertTrue(logs.logs.zipWithNext().all { (a, b) -> a.date >= b.date })
+        assertTrue(device.requests.isEmpty())
+
+        // 5: the cloud words a review, grounded in a finding.
+        milo.modelChoice = ModelChoice.CLOUD
+        val cloud = FakeBridge { request ->
+            val first = request.prompt.substringAfter("FINDINGS (most useful first):\n- ").substringBefore('\n')
+            InferenceResult("""{"mentions":[],"actions":[],"reply":"${first.replace("\"", "")}"}""", InferenceSource.IN_CLOUD)
+        }
+        val cloudMilo = Milo(store, cloud, Platform.IOS, now = { now }, timeZone = UTC).also { it.modelChoice = ModelChoice.CLOUD }
+        val productive = cloudMilo.send("What productive my week was")
+        assertEquals(1, cloud.requests.size)
+        assertFalse(productive.answeredLocally)
+        assertNotNull(productive.badge)
+
+        // 6: "more details" carries on from it, here, without asking anyone to clarify.
+        val more = cloudMilo.send("Can u give me more details")
+        assertEquals(1, cloud.requests.size)
+        assertTrue(more.answeredLocally)
+        assertEquals(LookBackKind.REVIEW, more.lookBack)
+        assertTrue(more.findings.isNotEmpty())
+        assertTrue(more.findings.none { f -> productive.findings.any { it.fact == f.fact } })
+
+        // 7: "every task" is a line on each tracked item, made here.
+        val every = cloudMilo.send("Every task")
+        assertEquals(1, cloud.requests.size)
+        assertEquals(LookBackKind.RUNDOWN, every.lookBack)
+        assertTrue(every.findings.size in 1..8)
+        assertTrue(every.reply.startsWith("A line on "), every.reply)
+
+        // After a restart the thread is still there: "more" continues the rundown.
+        val reopened = LocalStore(storage)
+        val again = Milo(reopened, FakeBridge { error("not called") }, Platform.IOS, now = { now }, timeZone = UTC)
+        val rest = again.send("more")
+        assertEquals(LookBackKind.RUNDOWN, rest.lookBack)
+        assertTrue(rest.findings.none { f -> every.findings.any { it.fact == f.fact } })
+
+        // Naming a task right after a look-back looks at that task.
+        val named = again.send("Vitamin D")
+        assertEquals(LookBackKind.REVIEW, named.lookBack)
+        assertTrue(named.findings.isNotEmpty() && named.findings.all { it.targetId == "seed-meds-vitamin-d" })
+        assertEquals("seed-meds-vitamin-d", reopened.chatHistory("global").last().focusTargetId)
+    }
+
+    @Test
+    fun logsAnswer_isHonestWhenThereAreNone_andKeptInTheHistory() = runTest {
+        val store = LocalStore()
+        val milo = Milo(store, FakeBridge { error("not called") }, Platform.ANDROID, now = { now }, timeZone = UTC)
+        assertEquals("Nothing was logged yesterday.", milo.send("what did I log yesterday").reply)
+
+        val seeded = seededStore()
+        val m = Milo(seeded, FakeBridge { error("not called") }, Platform.ANDROID, now = { now }, timeZone = UTC)
+        val today = m.send("what did I log today")
+        assertTrue(today.logs.isNotEmpty() && today.logs.all { it.date == this@AiLayerTest.today })
+        assertTrue(Regex("^\\d+ logs today, across 2 items: ").containsMatchIn(today.reply), today.reply)
+        assertEquals(today.logs, seeded.chatHistory("global").single().logs)
+        // "More" after a logs answer shows the earlier ones.
+        val recent = m.send("show my logs")
+        val earlier = m.send("more")
+        assertEquals(LookBackKind.LOGS, earlier.lookBack)
+        assertTrue(earlier.logs.isNotEmpty())
+        assertTrue(earlier.logs.none { it in recent.logs })
+        assertTrue(earlier.logs.first().date <= recent.logs.last().date)
+        assertTrue(earlier.reply.contains(" before those, "), earlier.reply)
     }
 }

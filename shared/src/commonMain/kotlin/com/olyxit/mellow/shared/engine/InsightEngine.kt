@@ -107,9 +107,17 @@ object InsightEngine {
     private const val LOOKBACK_DAYS = 240
 
     /** Findings for one target, and for its parts when it has some, most useful first. */
-    fun forTarget(ev: TargetEvaluator, targetId: String, today: LocalDate, zone: TimeZone, limit: Int = MAX_FINDINGS): List<Finding> {
+    fun forTarget(
+        ev: TargetEvaluator,
+        targetId: String,
+        today: LocalDate,
+        zone: TimeZone,
+        limit: Int = MAX_FINDINGS,
+        /** False looks at the target alone, which is much cheaper for a rundown of many. */
+        includeParts: Boolean = true
+    ): List<Finding> {
         val t = ev.target(targetId) ?: return emptyList()
-        val parts = descendants(ev, t).filter { isLive(ev, it, today) }.take(12)
+        val parts = if (!includeParts) emptyList() else descendants(ev, t).filter { isLive(ev, it, today) }.take(12)
         val found = (findingsOf(ev, t, today, zone) + parts.flatMap { findingsOf(ev, it, today, zone) }).toMutableList()
 
         val age = t.startDate.daysUntil(today)
@@ -123,6 +131,32 @@ object InsightEngine {
         }
         snapshot(ev, t, today)?.let { found += it }
         return rank(found, limit)
+    }
+
+    /** One line per live top-level target, the ones with most to say first, and how many there are in all. */
+    data class Rundown(val lines: List<Finding>, val total: Int)
+
+    /**
+     * A line for each live top-level target: where it stands now joined with its most useful
+     * finding. Capped at [limit]; [Rundown.total] says how many there were.
+     */
+    fun rundown(ev: TargetEvaluator, today: LocalDate, zone: TimeZone, limit: Int = 8): Rundown {
+        val roots = ev.targets.filter { (it.parentId == null || ev.target(it.parentId) == null) && isLive(ev, it, today) }
+        val lines = roots.mapNotNull { t ->
+            val found = forTarget(ev, t.id, today, zone, limit = 3, includeParts = false)
+            val top = found.firstOrNull { it.kind != FindingKind.SNAPSHOT }
+            val snap = found.firstOrNull { it.kind == FindingKind.SNAPSHOT }
+            val prefix = "${t.title}: "
+            when {
+                top != null && snap != null && snap.fact.startsWith(prefix) && top.fact.startsWith(prefix) ->
+                    top.copy(fact = snap.fact.trimEnd('.') + "; " + top.fact.removePrefix(prefix))
+                top != null && snap != null -> top.copy(fact = snap.fact + " " + top.fact)
+                top != null -> top
+                snap != null -> snap
+                else -> null
+            }
+        }.sortedByDescending { if (it.kind == FindingKind.NOT_ENOUGH) 0.2 else it.weight }
+        return Rundown(lines.take(limit), lines.size)
     }
 
     /** Findings across everything that is live, most useful first. */
