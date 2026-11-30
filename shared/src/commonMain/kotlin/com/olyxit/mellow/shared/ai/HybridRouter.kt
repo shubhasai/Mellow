@@ -39,8 +39,12 @@ enum class RouteBlock {
 /** Model ids and budgets; defaults mirror `remote_config.json` and are overridden by Remote Config. */
 @Serializable
 data class AiConfig(
+    /** Only the stand-in when the cloud model's quota runs out for the day. */
     val fastModel: String = "gemini-3.5-flash-lite",
+    /** The model every cloud turn uses. */
     val deepModel: String = "gemini-4-hydrogen",
+    /** How hard the cloud model thinks: MINIMAL, LOW, MEDIUM or HIGH. Blank leaves the model's default. */
+    val cloudThinking: String = "MEDIUM",
     val iosInputTokenBudget: Int = 2500,
     val androidInputTokenBudget: Int = 2500,
     val webInputTokenBudget: Int = 6000,
@@ -89,7 +93,7 @@ object HybridRouter {
                 }
                 return RouteDecision(
                     mode = if (blocked == null) InferenceMode.ONLY_IN_CLOUD else null,
-                    cloudModel = if (deep) config.deepModel else config.fastModel,
+                    cloudModel = config.deepModel,
                     inputTokenBudget = config.cloudInputTokenBudget,
                     blocked = blocked
                 )
@@ -114,7 +118,7 @@ object HybridRouter {
 
         // Quick turns always fit the on-device budget, so a cloud fallback sees the same small prompt.
         val mode = if (consent == CloudConsent.ALWAYS && online) InferenceMode.PREFER_ON_DEVICE else InferenceMode.ONLY_ON_DEVICE
-        return RouteDecision(mode, config.fastModel, deviceBudget)
+        return RouteDecision(mode, config.deepModel, deviceBudget)
     }
 
     /** The badge shown on a reply, built from what the SDK reported rather than what was planned. */

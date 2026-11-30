@@ -8,7 +8,9 @@ import com.google.firebase.ai.ai
 import com.google.firebase.ai.type.FirebaseAIOnDeviceNotAvailableException
 import com.google.firebase.ai.type.GenerativeBackend
 import com.google.firebase.ai.type.PublicPreviewAPI
+import com.google.firebase.ai.type.ThinkingLevel
 import com.google.firebase.ai.type.generationConfig
+import com.google.firebase.ai.type.thinkingConfig
 import com.olyxit.mellow.shared.ai.InferenceBridge
 import com.olyxit.mellow.shared.ai.InferenceException
 import com.olyxit.mellow.shared.ai.InferenceMode
@@ -27,7 +29,7 @@ import kotlinx.coroutines.withTimeout
 class AndroidFirebaseAiBridge : InferenceBridge {
 
     override suspend fun generate(request: InferenceRequest): InferenceResult {
-        val model = modelFor(request.mode, request.cloudModel)
+        val model = modelFor(request.mode, request.cloudModel, request.thinking)
         val timeoutMs = if (request.mode == InferenceMode.ONLY_IN_CLOUD) CLOUD_TIMEOUT_MS else GENERATE_TIMEOUT_MS
         val started = System.currentTimeMillis()
         try {
@@ -70,8 +72,15 @@ class AndroidFirebaseAiBridge : InferenceBridge {
 
         private val models = HashMap<String, GenerativeModel>()
 
-        private fun modelFor(mode: InferenceMode, cloudModel: String): GenerativeModel = synchronized(models) {
-            models.getOrPut("$mode|$cloudModel") {
+        private fun modelFor(mode: InferenceMode, cloudModel: String, thinking: String? = null): GenerativeModel = synchronized(models) {
+            models.getOrPut("$mode|$cloudModel|${thinking.orEmpty()}") {
+                val level = when (thinking) {
+                    "MINIMAL" -> ThinkingLevel.MINIMAL
+                    "LOW" -> ThinkingLevel.LOW
+                    "MEDIUM" -> ThinkingLevel.MEDIUM
+                    "HIGH" -> ThinkingLevel.HIGH
+                    else -> null
+                }
                 val sdkMode = when (mode) {
                     InferenceMode.ONLY_ON_DEVICE -> com.google.firebase.ai.InferenceMode.ONLY_ON_DEVICE
                     InferenceMode.PREFER_ON_DEVICE -> com.google.firebase.ai.InferenceMode.PREFER_ON_DEVICE
@@ -79,7 +88,10 @@ class AndroidFirebaseAiBridge : InferenceBridge {
                 }
                 Firebase.ai(backend = GenerativeBackend.googleAI()).generativeModel(
                     modelName = cloudModel,
-                    generationConfig = generationConfig { responseMimeType = "application/json" },
+                    generationConfig = generationConfig {
+                        responseMimeType = "application/json"
+                        if (level != null) thinkingConfig = thinkingConfig { thinkingLevel = level }
+                    },
                     onDeviceConfig = OnDeviceConfig(mode = sdkMode)
                 )
             }

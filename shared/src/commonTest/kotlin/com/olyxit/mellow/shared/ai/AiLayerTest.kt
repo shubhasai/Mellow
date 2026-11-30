@@ -85,7 +85,7 @@ class AiLayerTest {
     fun router_cloudOnlyWithConsent() {
         fun quick(consent: CloudConsent, online: Boolean = true) = HybridRouter.decide(false, consent, online, Platform.WEB)
         assertEquals(InferenceMode.PREFER_ON_DEVICE, quick(CloudConsent.ALWAYS).mode)
-        assertEquals("gemini-3.5-flash-lite", quick(CloudConsent.ALWAYS).cloudModel)
+        assertEquals("gemini-4-hydrogen", quick(CloudConsent.ALWAYS).cloudModel)
         assertEquals(6000, quick(CloudConsent.ALWAYS).inputTokenBudget)
         assertEquals(InferenceMode.ONLY_ON_DEVICE, quick(CloudConsent.NEVER).mode)
         assertEquals(InferenceMode.ONLY_ON_DEVICE, quick(CloudConsent.ASK).mode)
@@ -506,6 +506,8 @@ class AiLayerTest {
         val before = store.targets().size
         val turn = milo.send("Build me a Spanish plan", deep = true)
         assertEquals(listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite"), bridge.requests.map { it.cloudModel })
+        // The stand-in after a rate limit runs at its own default thinking.
+        assertEquals(listOf<String?>("MEDIUM", null), bridge.requests.map { it.thinking })
         assertTrue(bridge.requests.all { it.mode == InferenceMode.ONLY_IN_CLOUD })
         assertEquals("☁️ Cloud · deep", turn.badge?.label)
         assertTrue(turn.applied.isEmpty())
@@ -613,8 +615,9 @@ class AiLayerTest {
         val second = milo.send("Add laundry and drop the sink scrubbing", deep = true, revising = first.pending)
         assertTrue(second.applied.isEmpty())
         assertEquals(before, store.targets().size)
-        // The first build used the deep planner; the change went to the fast model.
-        assertEquals(listOf("gemini-4-hydrogen", "gemini-3.5-flash-lite"), bridge.requests.map { it.cloudModel })
+        // The build and the change both go to the one cloud model, at medium thinking.
+        assertEquals(listOf("gemini-4-hydrogen", "gemini-4-hydrogen"), bridge.requests.map { it.cloudModel })
+        assertEquals(listOf<String?>("MEDIUM", "MEDIUM"), bridge.requests.map { it.thinking })
         val titles = second.pending.flatMap { it.targetWrites }.map { it.title }
         assertEquals(listOf("Home Reset", "Kitchen", "Wipe counters", "Bathroom", "Laundry"), titles)
 

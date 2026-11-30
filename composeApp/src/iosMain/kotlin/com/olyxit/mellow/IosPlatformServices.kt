@@ -54,7 +54,7 @@ interface IosNativeServices {
      * of text or errorKind is non-null in [onDone] (text, modelVersion, errorKind, errorMessage);
      * errorKind is an [InferenceException.Kind] name.
      */
-    fun generate(mode: String, cloudModel: String, prompt: String, onDone: (String?, String?, String?, String?) -> Unit)
+    fun generate(mode: String, cloudModel: String, prompt: String, thinking: String?, onDone: (String?, String?, String?, String?) -> Unit)
 
     /** One line for the debug screen. */
     fun statusLine(): String
@@ -117,7 +117,7 @@ object IosServices {
 class IosInferenceBridge(private val native: IosNativeServices) : InferenceBridge {
     override suspend fun generate(request: InferenceRequest): InferenceResult =
         suspendCancellableCoroutine { continuation ->
-            native.generate(request.mode.name, request.cloudModel, request.prompt) { text, modelVersion, errorKind, errorMessage ->
+            native.generate(request.mode.name, request.cloudModel, request.prompt, request.thinking) { text, modelVersion, errorKind, errorMessage ->
                 if (!continuation.isActive) return@generate
                 if (text != null) {
                     // Read from the SDK response, never assumed from the mode.
@@ -173,6 +173,7 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         defaults.copy(
             fastModel = text("fast_model") ?: defaults.fastModel,
             deepModel = text("deep_model") ?: defaults.deepModel,
+            cloudThinking = text("cloud_thinking") ?: defaults.cloudThinking,
             iosInputTokenBudget = int("ios_input_token_budget") ?: defaults.iosInputTokenBudget,
             androidInputTokenBudget = int("android_input_token_budget") ?: defaults.androidInputTokenBudget,
             webInputTokenBudget = int("web_input_token_budget") ?: defaults.webInputTokenBudget

@@ -23,6 +23,7 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
   private static let configDefaults: [String: NSObject] = [
     "fast_model": "gemini-3.5-flash-lite" as NSString,
     "deep_model": "gemini-4-hydrogen" as NSString,
+    "cloud_thinking": "MEDIUM" as NSString,
     "ios_input_token_budget": 2500 as NSNumber,
     "android_input_token_budget": 2500 as NSNumber,
     "web_input_token_budget": 6000 as NSNumber,
@@ -77,7 +78,7 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
 
   // MARK: IosNativeServices
 
-  func generate(mode: String, cloudModel: String, prompt: String,
+  func generate(mode: String, cloudModel: String, prompt: String, thinking: String?,
                 onDone: @escaping (String?, String?, String?, String?) -> Void) {
     guard firebaseReady else {
       onDone(nil, nil, "OTHER", "Firebase is not configured: add GoogleService-Info.plist.")
@@ -92,13 +93,15 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
           let ai = FirebaseAI.firebaseAI(backend: .googleAI())
           // A fresh session per call: every prompt is stateless and carries its own context.
           let session = ai.generativeModelSession(model: Self.provider(mode: mode, cloudModel: cloudModel))
+          // How hard the cloud model thinks. It only reaches Gemini; the on-device model ignores it.
+          let options = Self.options(thinking: thinking)
           #if canImport(FoundationModels)
             if #available(iOS 26.0, *) {
               // Guided generation: the model can only produce Milo's reply shape. The prompt
               // already describes every field, so the schema is not repeated in it.
               do {
                 let response = try await session.respond(
-                  to: prompt, generating: MiloReply.self, includeSchemaInPrompt: false
+                  to: prompt, generating: MiloReply.self, includeSchemaInPrompt: false, options: options
                 )
                 let json = try JSONEncoder().encode(response.content)
                 return (String(decoding: json, as: UTF8.self), response.rawResponse.modelVersion)
@@ -113,7 +116,7 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
           #endif
           // A session that already failed a turn is not reused.
           let plain = ai.generativeModelSession(model: Self.provider(mode: mode, cloudModel: cloudModel))
-          let response = try await plain.respond(to: prompt)
+          let response = try await plain.respond(to: prompt, options: options)
           return (response.content, response.rawResponse.modelVersion)
         }
         print("[mellow] generate done in \(Int(Date().timeIntervalSince(started) * 1000)) ms, model=\(modelVersion)")
@@ -123,6 +126,19 @@ final class SwiftFirebaseAiBridge: NSObject, IosNativeServices {
         onDone(nil, nil, self.kind(for: error, mode: mode), Self.describe(error))
       }
     }
+  }
+
+  private static func options(thinking: String?) -> GenerationConfig {
+    let level: ThinkingConfig.ThinkingLevel?
+    switch thinking {
+    case "MINIMAL": level = .minimal
+    case "LOW": level = .low
+    case "MEDIUM": level = .medium
+    case "HIGH": level = .high
+    default: level = nil
+    }
+    guard let level else { return GenerationConfig() }
+    return GenerationConfig(thinkingConfig: ThinkingConfig(thinkingLevel: level))
   }
 
   func statusLine() -> String {

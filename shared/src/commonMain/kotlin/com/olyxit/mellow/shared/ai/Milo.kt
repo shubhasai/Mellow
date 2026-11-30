@@ -33,7 +33,9 @@ data class InferenceRequest(
     val cloudModel: String,
     val prompt: String,
     /** JSON Schema for the reply, for engines that support constrained output. */
-    val responseJsonSchema: String = AiSchema.RESPONSE_JSON_SCHEMA
+    val responseJsonSchema: String = AiSchema.RESPONSE_JSON_SCHEMA,
+    /** Thinking level for the cloud model (MINIMAL, LOW, MEDIUM, HIGH), or null for its default. */
+    val thinking: String? = null
 )
 
 data class InferenceResult(
@@ -209,16 +211,17 @@ class Milo(
         // Constrain references to the aliases this prompt actually lists.
         val schema = AiSchema.forAliases(prompt.targetAliases.keys)
 
-        // Changing a draft is a small edit to a plan that already exists: the fast model does it
-        // in seconds, where the deep planner can take over a minute.
-        val cloudModel = if (revising.isNotEmpty()) config.fastModel else decision.cloudModel
+        // Every cloud turn uses the same model at the configured thinking level.
+        val cloudModel = decision.cloudModel
+        val thinking = config.cloudThinking.trim().uppercase().takeIf { it in THINKING_LEVELS }
 
         val result = try {
             try {
-                bridge.generate(InferenceRequest(mode, cloudModel, prompt.text, schema))
+                bridge.generate(InferenceRequest(mode, cloudModel, prompt.text, schema, thinking))
             } catch (e: InferenceException) {
-                // The deep model has a small daily quota; fall back to the fast one once.
-                if (deep && e.kind == InferenceException.Kind.RATE_LIMITED) {
+                // The cloud model has a small daily quota; fall back to the stand-in once, at
+                // its own default thinking (not every model takes a level).
+                if (e.kind == InferenceException.Kind.RATE_LIMITED && config.fastModel != cloudModel) {
                     bridge.generate(InferenceRequest(mode, config.fastModel, prompt.text, schema))
                 } else {
                     throw e
@@ -709,6 +712,7 @@ class Milo(
     fun undo(batchId: String? = null): UndoBatch? = executor.undo(now(), batchId)
 
     companion object {
+        val THINKING_LEVELS = setOf("MINIMAL", "LOW", "MEDIUM", "HIGH")
         /** Shown in the history for a review answered from findings without a model. */
         const val LOCAL_LABEL = "On this device · from your logs"
         const val SET_ASIDE_LABEL = "On this device · from your logs (cloud reply set aside)"

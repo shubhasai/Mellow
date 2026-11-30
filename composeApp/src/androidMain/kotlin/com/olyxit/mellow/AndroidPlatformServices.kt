@@ -153,6 +153,7 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
         mapOf(
             "fast_model" to defaults.fastModel,
             "deep_model" to defaults.deepModel,
+            "cloud_thinking" to defaults.cloudThinking,
             "ios_input_token_budget" to defaults.iosInputTokenBudget,
             "android_input_token_budget" to defaults.androidInputTokenBudget,
             "web_input_token_budget" to defaults.webInputTokenBudget
@@ -167,6 +168,7 @@ actual suspend fun fetchRemoteAiConfig(): AiConfig? {
     return defaults.copy(
         fastModel = text("fast_model", defaults.fastModel),
         deepModel = text("deep_model", defaults.deepModel),
+        cloudThinking = text("cloud_thinking", defaults.cloudThinking),
         iosInputTokenBudget = int("ios_input_token_budget", defaults.iosInputTokenBudget),
         androidInputTokenBudget = int("android_input_token_budget", defaults.androidInputTokenBudget),
         webInputTokenBudget = int("web_input_token_budget", defaults.webInputTokenBudget)

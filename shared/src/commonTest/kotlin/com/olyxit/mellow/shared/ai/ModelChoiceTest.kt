@@ -30,7 +30,8 @@ class ModelChoiceTest {
     fun cloud_isTheUsersGoAhead_butNeverAndOfflineStillBlock() {
         val quick = decide(ModelChoice.CLOUD, CloudConsent.ASK)
         assertEquals(InferenceMode.ONLY_IN_CLOUD, quick.mode)
-        assertEquals(AiConfig().fastModel, quick.cloudModel)
+        // Every cloud turn uses the one cloud model.
+        assertEquals(AiConfig().deepModel, quick.cloudModel)
         assertEquals(AiConfig().deepModel, decide(ModelChoice.CLOUD, deep = true).cloudModel)
 
         val never = decide(ModelChoice.CLOUD, CloudConsent.NEVER)
