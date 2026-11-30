@@ -53,6 +53,16 @@ class MediaStore(
 
     private fun file(userId: String, id: String): File? = if (MediaLinks.isId(id)) File(folder(userId), "${id.lowercase()}.jpg") else null
 
+    /** Removes every photo kept for [userId], and their folder. Returns how many photos went. */
+    @Synchronized
+    fun deleteUser(userId: String): Int {
+        val dir = folder(userId)
+        val photos = dir.listFiles()?.count { it.name.endsWith(".jpg") } ?: 0
+        dir.deleteRecursively()
+        lastSweep.remove(userId)
+        return photos
+    }
+
     fun usedBytes(userId: String): Long = folder(userId).listFiles()?.filter { it.name.endsWith(".jpg") }?.sumOf { it.length() } ?: 0
 
     @Synchronized

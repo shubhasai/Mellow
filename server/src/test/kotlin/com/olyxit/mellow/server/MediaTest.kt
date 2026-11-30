@@ -10,9 +10,11 @@ import io.ktor.client.HttpClient
 import io.ktor.client.request.bearerAuth
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
+import io.ktor.client.request.post
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
 import io.ktor.client.statement.readRawBytes
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -55,9 +57,10 @@ class MediaTest {
     private fun server(
         media: MediaStore = MediaStore(root),
         store: SyncStore = SqliteSyncStore(":memory:"),
+        accounts: AccountRemover? = null,
         block: suspend ApplicationTestBuilder.() -> Unit
     ) = testApplication {
-        application { module(ServerDeps(store, verifier, media)) }
+        application { module(ServerDeps(store, verifier, media, accounts)) }
         block()
     }
 
@@ -175,5 +178,42 @@ class MediaTest {
         assertTrue(verifier.isGuest(token("anonymous")))
         assertFalse(verifier.isGuest(token("google.com")))
         assertFalse(verifier.isGuest("garbage"))
+    }
+
+    @Test
+    fun deletingAnAccountRemovesItsRowsPhotosAndSignInButNoOneElses() {
+        val removed = mutableListOf<String>()
+        val store = SqliteSyncStore(":memory:")
+        server(store = store, accounts = AccountRemover { removed += it }) {
+            val today = LocalDate(2026, 11, 30)
+            val at = Instant.parse("2026-11-30T09:00:00Z")
+            store.sync("alice", SyncRequest("phone", targets = listOf(Target(id = "a1", title = "Run", startDate = today, updatedAt = at))))
+            store.sync("carol", SyncRequest("laptop", targets = listOf(Target(id = "c1", title = "Read", startDate = today, updatedAt = at))))
+            assertEquals(HttpStatusCode.NoContent, client.upload("token-alice", id(1), jpeg(5000)).status)
+            assertEquals(HttpStatusCode.NoContent, client.upload("token-carol", id(2), jpeg(5000)).status)
+
+            assertEquals(HttpStatusCode.Unauthorized, client.post("/account/delete").status)
+            val reply = client.post("/account/delete") { bearerAuth("token-alice") }
+            assertEquals(HttpStatusCode.OK, reply.status)
+            assertEquals("""{"rows":1,"photos":1,"signInRemoved":true}""", reply.bodyAsText())
+            assertEquals(listOf("alice"), removed)
+
+            assertTrue(store.sync("alice", SyncRequest("phone", cursor = 0)).targets.isEmpty())
+            assertEquals(HttpStatusCode.NotFound, client.get("/media/${id(1)}") { bearerAuth("token-alice") }.status)
+            assertEquals(listOf("c1"), store.sync("carol", SyncRequest("laptop", cursor = 0)).targets.map { it.id })
+            assertEquals(HttpStatusCode.OK, client.get("/media/${id(2)}") { bearerAuth("token-carol") }.status)
+        }
+    }
+
+    @Test
+    fun deletingAnAccountWithoutAServiceKeyStillRemovesTheData() {
+        val store = SqliteSyncStore(":memory:")
+        server(store = store) {
+            val at = Instant.parse("2026-11-30T09:00:00Z")
+            store.sync("alice", SyncRequest("phone", targets = listOf(Target(id = "a1", title = "Run", startDate = LocalDate(2026, 11, 30), updatedAt = at))))
+            val reply = client.post("/account/delete") { bearerAuth("token-alice") }
+            assertEquals("""{"rows":1,"photos":0,"signInRemoved":false}""", reply.bodyAsText())
+            assertTrue(store.sync("alice", SyncRequest("phone", cursor = 0)).targets.isEmpty())
+        }
     }
 }

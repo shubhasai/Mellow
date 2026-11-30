@@ -34,6 +34,13 @@ interface SyncStore {
 
     /** True the first time a reminder id is recorded for a user, so each is pushed once. */
     fun markReminderSent(userId: String, reminderId: String, nowMs: Long): Boolean
+
+    /**
+     * Removes everything kept for [userId]: tasks, logs, account settings, devices and the record
+     * of reminders sent. Nothing is kept as a tombstone; the rows are gone. Returns how many rows
+     * of tasks, logs and settings were removed.
+     */
+    fun deleteUser(userId: String): Int
 }
 
 /**
@@ -196,6 +203,18 @@ class SqliteSyncStore(
             statement.setLong(3, nowMs)
             statement.executeUpdate() == 1
         }
+
+    @Synchronized
+    override fun deleteUser(userId: String): Int = transaction {
+        fun delete(sql: String): Int = connection.prepareStatement(sql).use { statement ->
+            statement.setString(1, userId)
+            statement.executeUpdate()
+        }
+        val rows = delete("DELETE FROM rows WHERE user_id = ?")
+        delete("DELETE FROM devices WHERE user_id = ?")
+        delete("DELETE FROM sent_reminders WHERE user_id = ?")
+        rows
+    }
 
     @Synchronized
     override fun close() = connection.close()

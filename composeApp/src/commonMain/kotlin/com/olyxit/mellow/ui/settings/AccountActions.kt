@@ -1,6 +1,7 @@
 package com.olyxit.mellow.ui.settings
 
 import com.olyxit.mellow.Account
+import com.olyxit.mellow.isOnline
 import com.olyxit.mellow.signInWithGoogle
 import com.olyxit.mellow.signOutToGuest
 import com.olyxit.mellow.ui.AppState
@@ -60,17 +61,7 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
     app.account = if (left) result.account else result.account ?: app.account
     if (!left) result.error?.let { return AccountChange.Failed(it) }
     if (signingOut) {
-        app.mutate { clearForFreshPull() }
-        // What Milo remembered of the conversations belonged to that account as well.
-        app.milo.forgetConversations()
-        // So did its reminders: none may fire here with its task names.
-        runCatching { clearRemindersOnDevice(app) }
-        // The photos kept on this device belonged to the account that left.
-        runCatching { app.media.clearDevice() }
-        // Its preferences left with it: back to the defaults until the next account brings its own.
-        app.applyAccountSettings()
-        // Signed out means starting over: back to the welcome and sign-in screens.
-        app.showOnboardingAgain()
+        forgetAccountOnDevice(app)
         return AccountChange.SignedOut
     }
     app.changed()
@@ -79,4 +70,39 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
     // not fatal, the next sync picks it up.
     if (syncAfterSignIn && !sameUser && result.account != null) runCatching { app.syncNow() }
     return AccountChange.SignedIn(result.account, sameUser)
+}
+
+/**
+ * Removes everything this device holds for the account that is leaving, and goes back to the
+ * welcome screens. Shared by sign-out and account deletion.
+ */
+private suspend fun forgetAccountOnDevice(app: AppState) {
+    app.mutate { clearForFreshPull() }
+    // What Milo remembered of the conversations belonged to that account as well.
+    app.milo.forgetConversations()
+    // So did its reminders: none may fire here with its task names.
+    runCatching { clearRemindersOnDevice(app) }
+    // The photos kept on this device belonged to the account that left.
+    runCatching { app.media.clearDevice() }
+    // Its preferences left with it: back to the defaults until the next account brings its own.
+    app.applyAccountSettings()
+    // Starting over: back to the welcome and sign-in screens.
+    app.showOnboardingAgain()
+}
+
+/**
+ * Deletes the account for good: the server removes its data and sign-in first, then this
+ * device forgets it too and starts over as a new guest. Changes not yet uploaded are dropped
+ * on purpose. Returns null on success or a line to show.
+ */
+suspend fun deleteAccount(app: AppState): String? {
+    if (app.account == null) return "There is no account to delete."
+    if (!isOnline()) return "You're offline. Deleting an account needs the server, so try again when you're back online."
+    app.sync.deleteAccount()?.let { return "The account was not deleted: $it" }
+    // The server has let go of the account; leave it here too. A failure to start a new guest
+    // (offline, say) does not matter: there is nothing of the old account left to protect.
+    val result = runCatching { signOutToGuest() }.getOrNull()
+    app.account = result?.account
+    forgetAccountOnDevice(app)
+    return null
 }

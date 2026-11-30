@@ -1,5 +1,11 @@
 package com.olyxit.mellow.ui.settings
 
+import kotlinx.coroutines.delay
+
+import androidx.compose.runtime.LaunchedEffect
+
+import androidx.compose.ui.platform.LocalUriHandler
+
 import com.olyxit.mellow.ui.clockLabel
 import com.olyxit.mellow.ui.home.hhmm
 import kotlinx.datetime.toLocalDateTime
@@ -54,7 +60,7 @@ import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
 import kotlinx.coroutines.launch
 
-private enum class Op { ACCOUNT, SYNC, HEALTH, REMINDERS }
+private enum class Op { ACCOUNT, SYNC, HEALTH, REMINDERS, DELETE }
 
 private fun plural(n: Int, one: String, many: String = one + "s") = "$n ${if (n == 1) one else many}"
 
@@ -132,6 +138,16 @@ fun SettingsScreen() {
     var healthNote by remember { mutableStateOf<String?>(null) }
     var remindersNote by remember { mutableStateOf<String?>(null) }
     var resetArmed by remember { mutableStateOf(false) }
+    var deleteArmed by remember { mutableStateOf(false) }
+    var deleteNote by remember { mutableStateOf<String?>(null) }
+    val uri = LocalUriHandler.current
+    // "Tap again to delete" stays armed for a few seconds only.
+    LaunchedEffect(deleteArmed) {
+        if (deleteArmed) {
+            delay(8_000)
+            deleteArmed = false
+        }
+    }
     var resetNote by remember { mutableStateOf<String?>(null) }
 
     /** Runs [block] once at a time; a failure becomes a calm line instead of a crash. */
@@ -212,6 +228,33 @@ fun SettingsScreen() {
                             }
                         },
                         trailing = if (busy == Op.ACCOUNT) ({ RowStatus("Working…") }) else null
+                    )
+                    if (account != null) SettingsRow(
+                        title = when {
+                            deleteArmed -> "Tap again to delete for good"
+                            signedInWithGoogle -> "Delete account"
+                            else -> "Delete my data"
+                        },
+                        subtitle = if (deleteArmed) {
+                            "Removes every task, log, note and photo from Mellow's server and this device. This cannot be undone."
+                        } else {
+                            "Removes your tasks, logs, notes and photos everywhere"
+                        },
+                        note = deleteNote,
+                        color = MellowColors.Error,
+                        enabled = busy == null || busy == Op.DELETE,
+                        onClick = {
+                            if (!deleteArmed) {
+                                deleteArmed = true
+                                deleteNote = null
+                            } else {
+                                deleteArmed = false
+                                run(Op.DELETE, { deleteNote = it }) {
+                                    deleteNote = deleteAccount(app)
+                                }
+                            }
+                        },
+                        trailing = if (busy == Op.DELETE) ({ RowStatus("Deleting…") }) else null
                     )
                 }
 
@@ -334,6 +377,8 @@ fun SettingsScreen() {
                 // ------------------------------------------------------------ About
                 Group("About") {
                     SettingsRow(title = MellowInfo.APP_NAME, subtitle = "Version ${MellowInfo.VERSION} · ${currentPlatformName()}")
+                    SettingsRow(title = "Privacy policy", onClick = { runCatching { uri.openUri(MellowInfo.PRIVACY_URL) } })
+                    SettingsRow(title = "Terms of use", onClick = { runCatching { uri.openUri(MellowInfo.TERMS_URL) } })
                     // Development builds only: both of these can replace or drop real data.
                     if (isDeveloperBuild()) SettingsRow(title = "Developer tools", subtitle = "The test bench for Milo, sync and health", onClick = { nav.push(Route.Debug) })
                     if (isDeveloperBuild()) SettingsRow(

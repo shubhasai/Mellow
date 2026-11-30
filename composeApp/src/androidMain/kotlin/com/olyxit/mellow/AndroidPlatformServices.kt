@@ -186,11 +186,11 @@ actual fun isDeveloperBuild(): Boolean =
 
 actual fun isOnline(): Boolean = AndroidServices.isOnline()
 
-// Voice and local reminders are iOS-only for now (see the build timeline's cut-list).
-actual fun voiceAvailable(): Boolean = false
+/** Android's speech recognizer, on-device where the phone has it (see [AndroidVoice]). */
+actual fun voiceAvailable(): Boolean = AndroidVoice.available(AndroidServices.appContext)
 actual fun startVoice(onPartial: (String) -> Unit, onDone: (text: String?, error: String?) -> Unit) =
-    onDone(null, "Voice input is not available on Android yet.")
-actual fun stopVoice() {}
+    AndroidVoice.start(AndroidServices.appContext, onPartial, onDone)
+actual fun stopVoice() = AndroidVoice.stop()
 
 /** Health Connect; asks for permission the first time (see [AndroidHealthConnect]). */
 actual suspend fun readHealth(days: Int): HealthRead = AndroidHealthConnect.read(AndroidServices.appContext, days)
@@ -198,9 +198,11 @@ actual suspend fun readHealth(days: Int): HealthRead = AndroidHealthConnect.read
 actual fun healthAvailable(): Boolean = AndroidHealthConnect.available(AndroidServices.appContext)
 
 actual fun healthProvider(): HealthProvider? = HealthProvider.HEALTH_CONNECT
-actual fun remindersAvailable(): Boolean = false
+actual fun remindersAvailable(): Boolean = true
 
-actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String = "Local reminders are not available on Android yet."
+/** Local notifications from AlarmManager (see [AndroidReminders]). */
+actual suspend fun scheduleReminders(reminders: List<PlannedReminder>): String =
+    AndroidReminders.schedule(AndroidServices.appContext, reminders)
 
 actual fun syncBaseUrl(): String = PRODUCTION_SYNC_URL
 

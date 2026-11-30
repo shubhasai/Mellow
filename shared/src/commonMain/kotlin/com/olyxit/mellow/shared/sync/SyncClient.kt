@@ -90,6 +90,21 @@ class SyncClient(
         return if (reply.status in 200..299) null else describe(reply)
     }
 
+    /**
+     * Asks the server to delete this account: every task, log, setting, device and photo, and
+     * the sign-in when the server can remove it. Returns null on success or an error message.
+     * Nothing on this device is touched; the caller clears it after a success.
+     */
+    suspend fun deleteAccount(): String? {
+        val token = idToken() ?: return "Not signed in."
+        val reply = try {
+            transport.post("$base/account/delete", token, "{}")
+        } catch (e: Exception) {
+            return e.message ?: "The sync server could not be reached."
+        }
+        return if (reply.status in 200..299) null else describe(reply)
+    }
+
     private companion object {
         /** Requests one sync may make: enough for a very large outbox, and an end to any loop. */
         const val MAX_ROUNDS = 100

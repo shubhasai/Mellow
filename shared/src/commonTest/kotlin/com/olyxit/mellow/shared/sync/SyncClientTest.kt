@@ -208,4 +208,21 @@ class SyncClientTest {
         assertEquals(listOf(900, 450, 225, 225, 225, 225), sizes)
         assertEquals(0, store.pendingCount)
     }
+
+    @Test
+    fun deletingTheAccountPostsToTheServerAndLeavesTheDeviceAlone() = runTest {
+        val store = seededStore()
+        val pendingBefore = store.pendingCount
+        var seenUrl = ""
+        val ok = SyncClient(store, { url, _, _ -> seenUrl = url; TransportReply(200, "{}") }, "https://sync.example/", idToken = { "id-token" })
+        assertEquals(null, ok.deleteAccount())
+        assertEquals("https://sync.example/account/delete", seenUrl)
+        // Clearing the device is the app's job, after the server said yes.
+        assertEquals(pendingBefore, store.pendingCount)
+
+        val refused = SyncClient(store, { _, _, _ -> TransportReply(500, "") }, "https://sync.example/", idToken = { "id-token" })
+        assertNotNull(refused.deleteAccount())
+        val signedOut = SyncClient(store, { _, _, _ -> error("must not be called") }, "https://sync.example/", idToken = { null })
+        assertEquals("Not signed in.", signedOut.deleteAccount())
+    }
 }

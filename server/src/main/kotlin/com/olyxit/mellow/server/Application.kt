@@ -3,6 +3,7 @@ package com.olyxit.mellow.server
 import com.google.auth.oauth2.GoogleCredentials
 import com.google.firebase.FirebaseApp
 import com.google.firebase.FirebaseOptions
+import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.Message
 import com.google.firebase.messaging.Notification
@@ -37,12 +38,26 @@ data class HealthResponse(val status: String, val service: String, val app: Stri
 @Serializable
 data class ErrorResponse(val error: String)
 
+/**
+ * What deleting an account did. [signInRemoved] is false when the server could not remove the
+ * sign-in itself (no service-account key, or Firebase refused); the data is gone either way.
+ */
+@Serializable
+data class AccountDeleted(val rows: Int, val photos: Int, val signInRemoved: Boolean)
+
+/** Removes a Firebase user (their sign-in), given their user id. */
+fun interface AccountRemover {
+    fun remove(userId: String)
+}
+
 /** Everything the routes depend on, so tests can swap in fakes. */
 class ServerDeps(
     val store: SyncStore,
     val verifier: TokenVerifier,
     /** Where photos are kept. Tests that do not touch photos get a folder that is never written to. */
-    val media: MediaStore = MediaStore(File(System.getProperty("java.io.tmpdir"), "mellow-media-unused"))
+    val media: MediaStore = MediaStore(File(System.getProperty("java.io.tmpdir"), "mellow-media-unused")),
+    /** Removes the sign-in when an account is deleted; null when there is no service-account key. */
+    val accounts: AccountRemover? = null
 )
 
 private const val MAX_ROWS_PER_REQUEST = 5_000
@@ -160,6 +175,21 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
             call.respond(HttpStatusCode.NoContent)
         }
 
+        // Deletes the caller's account: every row, device, photo and, when the server can, the
+        // sign-in itself. The app asks twice before calling this; it cannot be undone.
+        post("/account/delete") {
+            val user = call.user() ?: return@post
+            val rows = deps.store.deleteUser(user.userId)
+            val photos = deps.media.deleteUser(user.userId)
+            val signInRemoved = deps.accounts?.let { remover ->
+                runCatching { remover.remove(user.userId) }
+                    .onFailure { log.warn("Could not remove the sign-in for a deleted account: {}", it.message) }
+                    .isSuccess
+            } ?: false
+            log.info("Deleted an account: {} rows, {} photos, sign-in removed: {}", rows, photos, signInRemoved)
+            call.respond(AccountDeleted(rows, photos, signInRemoved))
+        }
+
         mediaRoutes(deps.media, deps.store) { user() }
     }
 }
@@ -173,7 +203,25 @@ fun productionDeps(): ServerDeps {
     val database = System.getenv("MELLOW_DB") ?: "mellow.db"
     val mediaDir = System.getenv("MELLOW_MEDIA_DIR")?.let(::File) ?: File(File(database).absoluteFile.parentFile, "media")
     log.info("Photos are kept in {}", mediaDir)
-    return ServerDeps(SqliteSyncStore(database), FirebaseIdTokenVerifier(projectId), MediaStore(mediaDir))
+    val accounts = firebaseAppOrNull()?.let { app -> AccountRemover { userId -> FirebaseAuth.getInstance(app).deleteUser(userId) } }
+    if (accounts == null) log.info("No service-account key found: deleting an account removes its data, not its sign-in.")
+    return ServerDeps(SqliteSyncStore(database), FirebaseIdTokenVerifier(projectId), MediaStore(mediaDir), accounts)
+}
+
+/**
+ * The Firebase Admin app, available only when a service-account key is present
+ * (GOOGLE_APPLICATION_CREDENTIALS or ./service-account.json).
+ */
+fun firebaseAppOrNull(): FirebaseApp? {
+    val path = System.getenv("GOOGLE_APPLICATION_CREDENTIALS") ?: "service-account.json"
+    val file = File(path)
+    if (!file.exists()) return null
+    return runCatching {
+        FirebaseApp.getApps().firstOrNull() ?: run {
+            val options = FirebaseOptions.builder().setCredentials(file.inputStream().use(GoogleCredentials::fromStream)).build()
+            FirebaseApp.initializeApp(options)
+        }
+    }.onFailure { log.warn("Firebase Admin is not available: {}", it.message) }.getOrNull()
 }
 
 /**
@@ -181,12 +229,8 @@ fun productionDeps(): ServerDeps {
  * or ./service-account.json). Without one the server still syncs; reminders are just not pushed.
  */
 fun fcmSenderOrNull(): PushSender? {
-    val path = System.getenv("GOOGLE_APPLICATION_CREDENTIALS") ?: "service-account.json"
-    val file = File(path)
-    if (!file.exists()) return null
+    val app = firebaseAppOrNull() ?: return null
     return runCatching {
-        val options = FirebaseOptions.builder().setCredentials(file.inputStream().use(GoogleCredentials::fromStream)).build()
-        val app = FirebaseApp.getApps().firstOrNull() ?: FirebaseApp.initializeApp(options)
         val messaging = FirebaseMessaging.getInstance(app)
         PushSender { device, reminder ->
             messaging.send(
