@@ -5,6 +5,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.staticCompositionLocalOf
 import com.olyxit.mellow.Account
 import com.olyxit.mellow.createInferenceBridge
@@ -42,9 +43,14 @@ import com.olyxit.mellow.shared.sync.SyncClient
 import com.olyxit.mellow.shared.sync.SyncOutcome
 import com.olyxit.mellow.syncBaseUrl
 import kotlin.time.Clock
+import kotlin.time.Duration.Companion.seconds
 import kotlin.time.Instant
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.drop
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
@@ -112,6 +118,14 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     init {
         milo.consent = consentState
         milo.modelChoice = modelChoiceState
+        // Automatic sync: a few seconds after the last change, upload what is waiting.
+        scope.launch {
+            snapshotFlow { revision }.drop(1).collectLatest { at ->
+                if (at == revisionAfterSync) return@collectLatest // our own sync bumped it
+                delay(AUTO_SYNC_QUIET_MS)
+                if (store.pendingCount > 0) autoSyncNow(force = true)
+            }
+        }
     }
 
     private inline fun <reified T : Enum<T>> saved(key: String, default: T): T =
@@ -309,7 +323,94 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
 
     // ---------------------------------------------------------------- sync, start-up
 
-    suspend fun syncNow(): SyncOutcome = sync.sync().also { revision++ }
+    /**
+     * Whether changes upload on their own: null until the user has answered the one-time ask
+     * (Milo's bubble on Home), then their choice. Kept on this device; Settings can change it.
+     */
+    var autoSync by mutableStateOf(store.setting(KEY_AUTO_SYNC)?.let { it == ON })
+        private set
+
+    fun chooseAutoSync(on: Boolean) {
+        autoSync = on
+        store.setSetting(KEY_AUTO_SYNC, if (on) ON else "off")
+        if (on) scope.launch { autoSyncNow(force = true) } else retryJob?.cancel()
+    }
+
+    /** When the last sync that reached the server finished. */
+    var lastSyncedAt by mutableStateOf(store.setting(KEY_LAST_SYNC)?.let { runCatching { Instant.parse(it) }.getOrNull() })
+        private set
+
+    /** Why the last sync did not go through, in the server's or the network's words; null when it did. */
+    var syncProblem by mutableStateOf<String?>(null)
+        private set
+
+    /** How many changes are waiting to upload. */
+    val waitingToSync: Int
+        get() {
+            revision
+            return store.pendingCount
+        }
+
+    private val syncLock = Mutex()
+    private var lastSyncAttempt: Instant? = null
+    private var syncFailures = 0
+    private var retryJob: Job? = null
+    private var revisionAfterSync = -1
+
+    suspend fun syncNow(): SyncOutcome = syncLock.withLock {
+        lastSyncAttempt = now()
+        val outcome = try {
+            sync.sync()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            SyncOutcome.Failed(e.message ?: "The sync could not finish.")
+        }
+        when (outcome) {
+            is SyncOutcome.Synced -> {
+                syncProblem = null
+                syncFailures = 0
+                lastSyncedAt = now().also { store.setSetting(KEY_LAST_SYNC, it.toString()) }
+            }
+            is SyncOutcome.Failed -> {
+                syncProblem = outcome.message
+                syncFailures++
+            }
+            SyncOutcome.NotSignedIn -> syncProblem = null
+        }
+        revision++
+        revisionAfterSync = revision
+        outcome
+    }
+
+    /**
+     * The automatic sync. Does nothing until the user has turned it on. Without [force] it
+     * skips when nothing is waiting and the last attempt was under a minute ago (app open and
+     * return to the foreground call it that way, to pick up changes from other devices). A
+     * failure keeps everything queued and tries again later, waiting longer each time.
+     */
+    suspend fun autoSyncNow(force: Boolean = false) {
+        if (autoSync != true) return
+        val last = lastSyncAttempt
+        if (!force && store.pendingCount == 0 && last != null && now() - last < AUTO_SYNC_MIN_GAP) return
+        if (!isOnline()) {
+            scheduleRetry()
+            return
+        }
+        retryJob?.cancel()
+        val outcome = syncNow()
+        if (outcome is SyncOutcome.Failed && store.pendingCount > 0) scheduleRetry()
+    }
+
+    private fun scheduleRetry() {
+        if (retryJob?.isActive == true) return
+        val wait = (AUTO_SYNC_RETRY_MS shl syncFailures.coerceIn(0, 4)).coerceAtMost(AUTO_SYNC_RETRY_MAX_MS)
+        retryJob = scope.launch {
+            delay(wait)
+            retryJob = null
+            if (store.pendingCount > 0) autoSyncNow(force = true)
+        }
+    }
 
     /** Replaces everything on this device with the demo plans (Settings and Developer tools). */
     fun seedDemo() {
@@ -365,9 +466,17 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         runCatching { fetchRemoteAiConfig()?.let { milo.config = it } }
         // Also run on every return to the foreground (App.kt); throttled, and a no-op with no connected task.
         syncHealth()
+        autoSyncNow(force = true)
     }
 
     companion object {
+        private const val KEY_AUTO_SYNC = "autoSync"
+        private const val KEY_LAST_SYNC = "lastSyncedAt"
+        private const val ON = "on"
+        private const val AUTO_SYNC_QUIET_MS = 4_000L
+        private const val AUTO_SYNC_RETRY_MS = 30_000L
+        private const val AUTO_SYNC_RETRY_MAX_MS = 300_000L
+        private val AUTO_SYNC_MIN_GAP = 60.seconds
         private const val KEY_VOICE = "miloVoice"
         private const val KEY_CONSENT = "cloudConsent"
         private const val KEY_MODEL = "modelChoice"

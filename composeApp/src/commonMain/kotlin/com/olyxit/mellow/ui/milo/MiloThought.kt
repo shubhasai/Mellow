@@ -17,7 +17,11 @@ data class MiloThought(
     val actionLabel: String? = null,
     /** Where the action goes. */
     val action: Route? = null,
-    val dismissLabel: String? = "Later"
+    val dismissLabel: String? = "Later",
+    /** Runs when the action is tapped, in place of opening [action]. */
+    val onAction: (() -> Unit)? = null,
+    /** Runs when the dismiss link is tapped, in place of hiding the bubble for this session. */
+    val onDismiss: (() -> Unit)? = null
 )
 
 /**
@@ -29,6 +33,17 @@ data class MiloThought(
  * more) a quiet word about something finished. Never streaks, never guilt.
  */
 fun miloThought(app: AppState): MiloThought? {
+    // Asked once, whatever Milo's voice setting: may changes be backed up on their own?
+    if (app.autoSync == null && app.account != null && app.waitingToSync > 0) {
+        return MiloThought(
+            text = "Shall I back up your changes on their own, so nothing gets lost? They go to your Mellow account as you make them.",
+            actionLabel = "Yes, back up",
+            dismissLabel = "Not now",
+            onAction = { app.chooseAutoSync(true) },
+            onDismiss = { app.chooseAutoSync(false) }
+        )
+    }
+
     val voice = app.miloVoice
     if (voice == MiloVoice.ONLY_WHEN_ASKED) return null
 

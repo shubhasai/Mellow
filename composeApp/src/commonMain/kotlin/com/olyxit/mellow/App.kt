@@ -81,7 +81,12 @@ fun App() {
         val lifecycleOwner = LocalLifecycleOwner.current
         DisposableEffect(lifecycleOwner) {
             val observer = LifecycleEventObserver { _, event ->
-                if (event == Lifecycle.Event.ON_RESUME) scope.launch { app.syncHealth() }
+                when (event) {
+                    Lifecycle.Event.ON_RESUME -> scope.launch { app.syncHealth(); app.autoSyncNow() }
+                    // Leaving the app: send what is waiting now, in case it is not reopened soon.
+                    Lifecycle.Event.ON_PAUSE -> scope.launch { if (app.waitingToSync > 0) app.autoSyncNow(force = true) }
+                    else -> Unit
+                }
             }
             lifecycleOwner.lifecycle.addObserver(observer)
             onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }

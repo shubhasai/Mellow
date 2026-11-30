@@ -4,7 +4,7 @@ import kotlinx.serialization.Serializable
 
 /** Which logs a "show my logs" question asks for. */
 @Serializable
-enum class LogRange { TODAY, YESTERDAY, WEEK, RECENT }
+enum class LogRange { TODAY, YESTERDAY, WEEK, RECENT, MONTH }
 
 /** A short follow-up to a look-back answer. */
 enum class FollowUp {
@@ -89,14 +89,102 @@ object ReviewQuestion {
     fun logsRequest(message: String): LogRange? {
         val text = normalise(message)
         if (text.isEmpty() || isInstruction(text, allowLog = true)) return null
-        if (LOGS.none { it in text }) return null
+        val asked = LOGS.any { it in text } ||
+            (LOG_WORD.containsMatchIn(text) && SHOW_WORD.containsMatchIn(text)) ||
+            (Regex("\\ball my\\b").containsMatchIn(text) && Regex("\\b(entries|history)\\b").containsMatchIn(text))
+        if (!asked) return null
         return when {
             "today" in text -> LogRange.TODAY
             "yesterday" in text -> LogRange.YESTERDAY
             Regex("\\bweek").containsMatchIn(text) || "7 days" in text || "seven days" in text -> LogRange.WEEK
+            Regex("\\bmonth").containsMatchIn(text) -> LogRange.MONTH
             else -> LogRange.RECENT
         }
     }
+
+    /**
+     * A question about how much, on something: "where have I spent", "how much did I run this
+     * week", "total steps this week". Returns the range asked for, this month when none is said.
+     * Null for anything else, including a log such as "I spent 40 on lunch".
+     */
+    fun amountRequest(message: String): LogRange? {
+        val text = normalise(message).replace("?", "")
+        if (text.isEmpty() || isInstruction(text)) return null
+        if (AMOUNT_PATTERNS.none { it.containsMatchIn(text) }) return null
+        return when {
+            "today" in text -> LogRange.TODAY
+            "yesterday" in text -> LogRange.YESTERDAY
+            Regex("\\bweek").containsMatchIn(text) || "7 days" in text -> LogRange.WEEK
+            else -> LogRange.MONTH
+        }
+    }
+
+    /** The words of an amount question that can name what it is about ("spent", "steps", "run"). */
+    fun amountSubject(message: String): String? {
+        val words = normalise(message).replace("?", "").split(' ')
+            .filter { it.isNotEmpty() && it !in FILLER && it !in AMOUNT_STOP && it.none(Char::isDigit) }
+        return words.joinToString(" ").takeIf { it.isNotEmpty() }
+    }
+
+    private val AMOUNT_PATTERNS = listOf(
+        Regex("\\bwhere\\b.*\\b(spen|paid|pay|bought)"),
+        Regex("\\bwhat (have|did|do) i (spend|spent|pay|paid|buy|bought) (on|for)\\b"),
+        Regex("\\bwhat (have|did) i (spend|spent|pay|paid)\\b"),
+        Regex("\\bhow (much|many|far|long)\\b.*\\b(have|did|do) i\\b"),
+        Regex("\\bhow (much|many)\\b.*\\b(spent|spend|spending|paid)\\b"),
+        Regex("^(what is |what's |whats |show |tell me )?(me )?(my |the )?total\\b"),
+        Regex("\\bin total\\b"),
+        Regex("\\b(spent|spending|spend) (so far|this (week|month)|today)\\b")
+    )
+    private val AMOUNT_STOP = setOf(
+        "where", "have", "has", "did", "do", "i", "i've", "how", "much", "many", "far", "long", "total", "in", "this", "that",
+        "week", "month", "today", "yesterday", "tell", "me", "what", "whats", "what's", "is", "was", "on", "for", "the", "my", "so",
+        "a", "an", "of", "show", "been", "all", "it", "time", "days", "last", "put", "altogether", "overall", "can", "could", "you", "done", "doing", "get", "got", "make", "made", "up", "to"
+    )
+
+    /** "Show me all logs": lift the usual cap. */
+    fun wantsAll(message: String): Boolean = Regex("\\ball\\b|\\bevery\\b").containsMatchIn(normalise(message))
+
+    /**
+     * The X in "logs for my X", "show my X logs" or "what did I log for X", or null when the
+     * request names nothing in particular.
+     */
+    fun logsSubject(message: String): String? {
+        val text = normalise(message).replace("?", "").trim()
+        val found = SUBJECT_AFTER.find(text)?.groupValues?.get(1) ?: SUBJECT_BEFORE.find(text)?.groupValues?.get(1) ?: return null
+        var subject = " $found "
+        RANGE_WORDS.forEach { subject = subject.replace(" $it ", " ") }
+        val words = subject.trim().split(' ').filter { it.isNotEmpty() }.dropWhile { it in SUBJECT_LEADS }
+        val core = words.joinToString(" ").trim()
+        return core.takeIf { it.isNotEmpty() && it !in SUBJECT_STOP && words.size <= 4 }
+    }
+
+    /**
+     * A message that is only a logging verb ("I spent", "I took", "log"): nothing to act on yet.
+     * Returns that verb, or null when the message says anything more.
+     */
+    fun bareLogVerb(message: String): String? {
+        val text = normalise(message).replace("?", "")
+        if (text.any { it.isDigit() }) return null
+        val words = text.split(' ').filter { it.isNotEmpty() && it !in FILLER && it !in BARE_FILLER }
+        return words.singleOrNull()?.takeIf { it in LOG_VERBS }
+    }
+
+    /** True for a verb about money, so the follow-up question can ask "how much, and on what". */
+    fun isMoneyVerb(verb: String): Boolean = verb in setOf("spent", "spend", "paid", "pay", "bought", "buy")
+
+    private val LOG_WORD = Regex("\\b(logs|log entries|entries|logged)\\b")
+    private val SHOW_WORD = Regex("\\b(show|tell|list|see|view|give|what|all|display|read|check)\\b")
+    private val SUBJECT_AFTER = Regex("\\b(?:logs?|entries|history|logged)\\s+(?:for|of|on|about)\\s+(.+)$")
+    private val SUBJECT_BEFORE = Regex("\\b(?:show|list|see|view|all|check)\\s+(?:me\\s+)?(?:all\\s+)?(?:of\\s+)?(?:my\\s+)?(.+?)\\s+(?:logs|entries|history)\\b")
+    private val RANGE_WORDS = listOf("today", "yesterday", "this week", "this month", "last week", "last month", "so far", "please", "recently", "lately", "week", "month")
+    private val SUBJECT_LEADS = setOf("my", "the", "all", "of", "me", "your")
+    private val SUBJECT_STOP = setOf("all", "my", "the", "me", "recent", "latest", "last", "everything", "them", "it", "today", "you")
+    private val LOG_VERBS = setOf(
+        "spent", "spend", "paid", "pay", "bought", "did", "done", "took", "take", "taken", "ran", "run", "walked", "ate", "drank",
+        "read", "logged", "log", "add", "finished", "completed", "had", "made", "practiced", "practised", "worked", "slept", "studied"
+    )
+    private val BARE_FILLER = setOf("i", "i've", "ive", "have", "has", "just", "already", "some", "something", "it", "a", "bit", "also", "too", "again", "today")
 
     /**
      * A short follow-up that only makes sense after a look-back answer. Null for anything longer

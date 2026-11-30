@@ -1,6 +1,11 @@
 package com.olyxit.mellow.ui.onboarding
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import com.olyxit.mellow.resources.Res
+import com.olyxit.mellow.resources.scene_milo
+import org.jetbrains.compose.resources.painterResource
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.WindowInsets
@@ -32,13 +37,21 @@ import kotlin.math.roundToInt
 private const val MILO_W = 200f
 private const val MILO_H = 190f
 
+// Where Milo sits in scene_milo.jpg (768 x 1376), as fractions of the picture.
+private const val SCENE_ASPECT = 768f / 1376f
+private const val SCENE_MILO_CENTER_X = 0.505f
+private const val SCENE_MILO_FEET_Y = 0.759f
+private const val SCENE_MILO_HEIGHT = 0.1525f
+private const val SCENE_MILO_WIDTH = 0.29f
+
 /**
  * The room shown before sign-in: a warm wall and floor with only Milo in it (the person appears
  * after sign-in, in the photo scenes). [bubble] is what Milo says beside it, if anything.
  *
- * On phones Milo stands just above the sheet, whose top is [sheetTop] below the safe area (as
- * passed to SceneSheetScaffold), and is sized to the room left there. On wide windows the room
- * fills the window and Milo stands in the middle of column A, left of the panel.
+ * On phones this is the clay picture of Milo alone in the room, moved and scaled so Milo sits
+ * just above the sheet, whose top is [sheetTop] below the safe area (as passed to
+ * SceneSheetScaffold). On wide windows, which the portrait picture cannot fill sharply, the room
+ * is drawn and Milo stands in the middle of column A, left of the panel.
  */
 @Composable
 fun MiloRoom(bubble: String?, sheetTop: Dp) {
@@ -73,27 +86,50 @@ fun MiloRoom(bubble: String?, sheetTop: Dp) {
         val miloY = feetY - miloH
 
         RoomBackdrop(floorY)
+        // The picture, sized so its Milo is [miloH] tall but never smaller than the screen, and
+        // placed so that Milo's feet land on [feetY]; it never leaves a gap at the top or sides.
+        val sceneH = maxOf(miloH / SCENE_MILO_HEIGHT, height, width / SCENE_ASPECT)
+        val sceneW = sceneH * SCENE_ASPECT
+        val sceneMiloW = sceneW * SCENE_MILO_WIDTH
+        val sceneMiloH = sceneH * SCENE_MILO_HEIGHT
+        val wantCenterX = if (bubble != null) width * 0.36f else width / 2
+        val sceneLeft = (wantCenterX - sceneW * SCENE_MILO_CENTER_X).coerceIn(width - sceneW, 0.dp)
+        // No gap at the top; below the picture (always under the sheet) the drawn floor carries on.
+        val sceneTop = (feetY - sceneH * SCENE_MILO_FEET_Y).coerceAtMost(0.dp)
+        // Where Milo ends up, for placing the bubble beside it.
+        val shownMiloX = if (wide) miloX else sceneLeft + sceneW * SCENE_MILO_CENTER_X - sceneMiloW / 2
+        val shownMiloY = if (wide) miloY else sceneTop + sceneH * SCENE_MILO_FEET_Y - sceneMiloH
+        val shownMiloW = if (wide) miloW else sceneMiloW
+        val shownMiloH = if (wide) miloH else sceneMiloH
         Layout(
             content = {
-                MiloFigure(Modifier)
+                if (wide) {
+                    MiloFigure(Modifier)
+                } else {
+                    Image(painterResource(Res.drawable.scene_milo), contentDescription = null, contentScale = ContentScale.FillBounds)
+                }
                 if (bubble != null) Box { SpeechBubble(bubble) }
             }
         ) { measurables, constraints ->
-            val miloPx = measurables[0].measure(Constraints.fixed(miloW.roundToPx(), miloH.roundToPx()))
+            val miloPx = if (wide) {
+                measurables[0].measure(Constraints.fixed(miloW.roundToPx(), miloH.roundToPx()))
+            } else {
+                measurables[0].measure(Constraints.fixed(sceneW.roundToPx(), sceneH.roundToPx()))
+            }
             val margin = 16.dp.roundToPx()
-            val x0 = miloX.roundToPx()
-            val y0 = miloY.roundToPx()
+            val x0 = shownMiloX.roundToPx()
+            val y0 = shownMiloY.roundToPx()
             val bubblePlaceable = measurables.getOrNull(1)?.let { m ->
                 // Up and to the right of Milo's head, inside the area Milo stands in.
-                val left = x0 + (miloW * 0.72f).roundToPx()
+                val left = x0 + (shownMiloW * 0.72f).roundToPx()
                 val maxW = (areaWidth.roundToPx() - margin - left).coerceAtLeast(0)
                 m.measure(Constraints(maxWidth = maxW)) to left
             }
             layout(constraints.maxWidth, constraints.maxHeight) {
-                miloPx.place(x0, y0)
+                if (wide) miloPx.place(x0, y0) else miloPx.place(sceneLeft.roundToPx(), sceneTop.roundToPx())
                 bubblePlaceable?.let { (b, left) ->
                     val minTop = (insetTop + 60.dp).roundToPx()
-                    val top = (y0 + (miloH * 0.3f).roundToPx() - b.height).coerceAtLeast(minTop)
+                    val top = (y0 + (shownMiloH * 0.3f).roundToPx() - b.height).coerceAtLeast(minTop)
                     b.place(left, top)
                 }
             }

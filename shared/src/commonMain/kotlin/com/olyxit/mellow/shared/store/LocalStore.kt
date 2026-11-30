@@ -97,6 +97,8 @@ data class ChatRecord(
     /** For a "show my logs" answer: which logs, and the lines shown. */
     val logRange: LogRange? = null,
     val logs: List<LogLine> = emptyList(),
+    /** What a logs answer was about ("spending", a title, a tag), so "more" keeps to it. */
+    val logSubject: String? = null,
     /** A question Milo asked because something was not clear, and the options it offered. */
     val asked: String? = null,
     val askedOptions: List<String> = emptyList(),

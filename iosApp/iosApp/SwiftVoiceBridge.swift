@@ -16,7 +16,8 @@ final class SwiftVoiceBridge {
   /// Bumped on every new word; a pause check only acts if nothing was heard since it was set.
   private var heard = 0
   /// How long a pause after speech ends the recording, so the message goes without a tap.
-  private let pauseToFinish: TimeInterval = 1.8
+  /// Long enough to think of a number mid-sentence ("I spent… 40 on lunch").
+  private let pauseToFinish: TimeInterval = 2.5
 
   /// Callbacks arrive on the main thread. `onDone` fires exactly once with (text, error).
   func start(onPartial: @escaping (String) -> Void, onDone: @escaping (String?, String?) -> Void) {

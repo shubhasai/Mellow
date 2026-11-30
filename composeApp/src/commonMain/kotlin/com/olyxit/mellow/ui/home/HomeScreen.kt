@@ -86,7 +86,7 @@ fun HomeScreen() {
     val nav = LocalNavigator.current
     val now = rememberNow(app)
     val model = buildToday(app.evaluator, now.date, hhmm(now))
-    val thought = if (HomeSession.bubbleDismissed) null else miloThought(app)
+    val thought = miloThought(app)?.takeIf { !HomeSession.bubbleDismissed || it.onAction != null }
     val next = model.next
     // Nothing at all yet (a new install): "A fresh start" and one card pointing at the templates.
     val empty = app.targets.isEmpty()
@@ -142,10 +142,10 @@ fun HomeScreen() {
                     Box(Modifier.padding(start = 4.dp)) {
                         SpeechBubble(
                             text = thought.text,
-                            primary = thought.actionLabel?.takeIf { thought.action != null },
-                            onPrimary = { thought.action?.let(nav::push) },
+                            primary = thought.actionLabel?.takeIf { thought.action != null || thought.onAction != null },
+                            onPrimary = { thought.onAction?.invoke() ?: thought.action?.let(nav::push) },
                             secondary = thought.dismissLabel,
-                            onSecondary = { HomeSession.bubbleDismissed = true }
+                            onSecondary = { thought.onDismiss?.invoke() ?: run { HomeSession.bubbleDismissed = true } }
                         )
                     }
                     Spacer(Modifier.height(screenHeight * 0.09f))
@@ -245,10 +245,10 @@ private fun WideHome(model: TodayModel, thought: MiloThought?, now: LocalDateTim
                     SpeechBubble(
                         tailEnd = tailEnd,
                         text = thought.text,
-                        primary = thought.actionLabel?.takeIf { thought.action != null },
-                        onPrimary = { thought.action?.let(nav::push) },
+                        primary = thought.actionLabel?.takeIf { thought.action != null || thought.onAction != null },
+                        onPrimary = { thought.onAction?.invoke() ?: thought.action?.let(nav::push) },
                         secondary = thought.dismissLabel,
-                        onSecondary = { HomeSession.bubbleDismissed = true }
+                        onSecondary = { thought.onDismiss?.invoke() ?: run { HomeSession.bubbleDismissed = true } }
                     )
                 }
             }

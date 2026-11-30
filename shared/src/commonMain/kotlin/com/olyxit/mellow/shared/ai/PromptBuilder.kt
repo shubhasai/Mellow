@@ -4,6 +4,7 @@ import com.olyxit.mellow.shared.connect.HealthMeasures
 import com.olyxit.mellow.shared.engine.EvaluationResult
 import com.olyxit.mellow.shared.engine.Finding
 import com.olyxit.mellow.shared.engine.TargetEvaluator
+import com.olyxit.mellow.shared.model.MiloEmotion
 import com.olyxit.mellow.shared.model.ChatScope
 import com.olyxit.mellow.shared.model.PeriodStatus
 import com.olyxit.mellow.shared.model.Target
@@ -68,6 +69,7 @@ object PromptBuilder {
         - "mentions": one short phrase for each separate thing the user says they did or wants changed. Empty for a plain question.
         - "actions": exactly one action for each mention, in the same order. Empty for a plain question.
         - "reply": one or two short friendly sentences, written last. Only claim what the actions do.
+        - "mood": optional, after "reply": how you look saying it, one of ${MiloEmotion.FOR_MODEL.joinToString(", ") { it.name }}. Leave it out when unsure.
         Each action is an object with "type" and only the fields it needs:
         - ADD_LOG: ref, value (the number the user gave; leave out for a simple check-off), dayOffset (0 today, -1 yesterday; leave out for today), slot ("HH:mm", only for a target that lists slots), metrics (only for an exercise set: weight_kg and reps), notes
         - EDIT_LOG, DELETE_LOG: ref, logRef (a log alias such as l1; leave it out for the most recent log), value, notes

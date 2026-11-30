@@ -19,7 +19,12 @@ import kotlinx.serialization.json.decodeFromJsonElement
 
 /** What every model, on-device or cloud, is asked to return. */
 @Serializable
-data class AiResponse(val reply: String = "", val actions: List<AiActionDto> = emptyList())
+data class AiResponse(
+    val reply: String = "",
+    val actions: List<AiActionDto> = emptyList(),
+    /** Optional: a [com.olyxit.mellow.shared.model.MiloEmotion] name for how Milo looks saying it. */
+    val mood: String? = null
+)
 
 @Serializable
 enum class AiActionType {
@@ -110,7 +115,8 @@ object AiResponseParser {
         val actions = rawActions.mapNotNull { element ->
             runCatching { json.decodeFromJsonElement<AiActionDto>(normalise(element)) }.getOrNull()
         }
-        return ParsedResponse(AiResponse(reply, actions), rawActions.size - actions.size)
+        val mood = (root["mood"] as? JsonPrimitive)?.takeIf { it.isString }?.content
+        return ParsedResponse(AiResponse(reply, actions, mood), rawActions.size - actions.size)
     }
 
     /**
@@ -137,6 +143,9 @@ object AiSchema {
     /** "MANUAL" plus every measure that can be connected, quoted for the schema. */
     private val DATA_SOURCES: String =
         (listOf(DataSource.MANUAL) + HealthMeasures.all.map { it.source }).joinToString(",") { "\"${it.name}\"" }
+
+    /** The emotions a model may pick for Milo, quoted for the schema. Optional, and after "reply". */
+    private val MOODS: String = com.olyxit.mellow.shared.model.MiloEmotion.FOR_MODEL.joinToString(",") { "\"${it.name}\"" }
 
     /** Schema that accepts any string as a target reference. */
     val RESPONSE_JSON_SCHEMA: String = build(ANY_STRING)
@@ -181,6 +190,7 @@ object AiSchema {
         "reminderTimes":{"type":"array","items":{"type":"string"}},"details":{"type":"string"},
         "dataSource":{"type":"string","enum":[$DATA_SOURCES]}}}
         }}},
-        "reply":{"type":"string"}}}
+        "reply":{"type":"string"},
+        "mood":{"type":"string","enum":[$MOODS]}}}
     """.trimIndent().replace("\n", "")
 }

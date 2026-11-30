@@ -1,5 +1,8 @@
 package com.olyxit.mellow.ui.settings
 
+import com.olyxit.mellow.ui.clockLabel
+import com.olyxit.mellow.ui.home.hhmm
+import kotlinx.datetime.toLocalDateTime
 import com.olyxit.mellow.shared.ai.ModelChoice
 import com.olyxit.mellow.ui.milo.autoModelSummary
 import com.olyxit.mellow.ui.milo.label
@@ -188,10 +191,20 @@ fun SettingsScreen() {
                 // ------------------------------------------------------------ Sync
                 Group("Sync") {
                     SettingsRow(
+                        title = "Back up on its own",
+                        subtitle = when {
+                            app.autoSync != true -> "Changes wait until you tap Sync now"
+                            app.syncProblem != null && waiting > 0 -> "Could not reach the server; it will try again. Nothing is lost"
+                            else -> "Changes upload a few seconds after you make them"
+                        },
+                        trailing = { SageSwitch(checked = app.autoSync == true, onCheckedChange = { app.chooseAutoSync(it) }) }
+                    )
+                    SettingsRow(
                         title = "Sync now",
                         subtitle = buildString {
                             append(if (waiting == 0) "Everything is uploaded" else "${plural(waiting, "change")} waiting")
                             if (heldBack > 0) append(" · ${plural(heldBack, "health reading")} kept on this device")
+                            app.lastSyncedAt?.let { append(" · last synced ${clockLabel(hhmm(it.toLocalDateTime(app.timeZone)))}") }
                         },
                         note = syncNote,
                         enabled = busy == null || busy == Op.SYNC,

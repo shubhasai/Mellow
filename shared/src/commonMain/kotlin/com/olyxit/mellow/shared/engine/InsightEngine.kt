@@ -709,8 +709,17 @@ object InsightEngine {
             else -> "this $noun"
         }
         val fact = when {
-            t.trackingMode == TrackingMode.STAY_UNDER && e.currentValue != null && e.targetValue != null ->
-                "${t.title}: ${amount(e.currentValue, t.unit)} of ${amount(e.targetValue, t.unit)} used $where."
+            t.trackingMode == TrackingMode.STAY_UNDER && e.currentValue != null && e.targetValue != null -> {
+                // What is left, and how much of the period remains to use it in.
+                val used = "${t.title}: ${amount(e.currentValue, t.unit)} of ${amount(e.targetValue, t.unit)} used $where"
+                val togo = if (e.windowEnd == FAR_FUTURE) null else today.daysUntil(e.windowEnd) + 1
+                val gap = e.targetValue - e.currentValue
+                when {
+                    gap < 0 -> "$used; over by ${amount(-gap, t.unit)}."
+                    togo == null || len == 1 -> "$used; ${amount(gap, t.unit)} left."
+                    else -> "$used; ${amount(gap, t.unit)} left with $togo ${if (togo == 1) "day" else "days"} to go."
+                }
+            }
             e.cycleScheduled > 1 -> "${t.title}: ${e.cycleCompleted} of ${e.cycleScheduled} done this ${periodNoun(cycleLength(ev, t))}."
             t.trackingMode == TrackingMode.CHECKLIST && (e.targetValue ?: 1.0) == 1.0 ->
                 "${t.title}: ${if (e.status == PeriodStatus.COMPLETED) "done" else "not done yet"} $where."
@@ -837,7 +846,7 @@ object InsightEngine {
     }
 
     internal fun number(x: Double): String {
-        val rounded = if (abs(x) >= 100) round(x) else round(x * 10) / 10
+        val rounded = if (abs(x) >= 1000) round(x) else round(x * 10) / 10
         val a = abs(rounded)
         val whole = a.toLong()
         val tenth = round((a - whole) * 10).toInt()
