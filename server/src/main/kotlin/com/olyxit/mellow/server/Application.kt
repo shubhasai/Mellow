@@ -7,6 +7,7 @@ import com.google.firebase.messaging.FirebaseMessaging
 import com.google.firebase.messaging.Message
 import com.google.firebase.messaging.Notification
 import com.olyxit.mellow.shared.MellowInfo
+import com.olyxit.mellow.shared.engine.AttachmentRules
 import com.olyxit.mellow.shared.model.DeviceRegistration
 import com.olyxit.mellow.shared.model.SyncRequest
 import io.ktor.http.HttpHeaders
@@ -38,7 +39,12 @@ data class HealthResponse(val status: String, val service: String, val app: Stri
 data class ErrorResponse(val error: String)
 
 /** Everything the routes depend on, so tests can swap in fakes. */
-class ServerDeps(val store: SyncStore, val verifier: TokenVerifier)
+class ServerDeps(
+    val store: SyncStore,
+    val verifier: TokenVerifier,
+    /** Where photos are kept. Tests that do not touch photos get a folder that is never written to. */
+    val media: MediaStore = MediaStore(File(System.getProperty("java.io.tmpdir"), "mellow-media-unused"))
+)
 
 private const val MAX_ROWS_PER_REQUEST = 5_000
 private val log = LoggerFactory.getLogger("com.olyxit.mellow.server")
@@ -55,6 +61,8 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
         allowHost("localhost:5000", schemes = listOf("http"))
         allowMethod(HttpMethod.Get)
         allowMethod(HttpMethod.Post)
+        allowMethod(HttpMethod.Put)
+        allowMethod(HttpMethod.Delete)
         allowMethod(HttpMethod.Options)
         allowHeader(HttpHeaders.Authorization)
         allowHeader(HttpHeaders.ContentType)
@@ -72,14 +80,16 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
         }
     }
 
-    /** The verified Firebase user id, or null after replying 401. */
-    suspend fun ApplicationCall.userId(): String? {
+    /** The verified Firebase user, or null after replying 401. */
+    suspend fun ApplicationCall.user(): VerifiedUser? {
         val header = request.headers[HttpHeaders.Authorization].orEmpty()
         val token = header.removePrefix("Bearer ").trim().takeIf { header.startsWith("Bearer ") && it.isNotEmpty() }
         val userId = token?.let(deps.verifier::verify)
         if (userId == null) respond(HttpStatusCode.Unauthorized, ErrorResponse("Sign in to sync."))
-        return userId
+        return userId?.let { VerifiedUser(it, deps.verifier.isGuest(token)) }
     }
+
+    suspend fun ApplicationCall.userId(): String? = user()?.userId
 
     routing {
         get("/health") {
@@ -91,6 +101,14 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
             val request = call.receive<SyncRequest>()
             if (request.targets.size + request.logs.size + request.settings.size > MAX_ROWS_PER_REQUEST) {
                 call.respond(HttpStatusCode.PayloadTooLarge, ErrorResponse("Send at most $MAX_ROWS_PER_REQUEST rows per sync."))
+                return@post
+            }
+            // The apps check this too; here it stops a modified client storing links that are not web links.
+            val attachmentProblem = (request.targets.asSequence().filter { !it.isDeleted }.map { it.attachments } +
+                request.logs.asSequence().filter { !it.isDeleted }.map { it.attachments })
+                .firstNotNullOfOrNull(AttachmentRules::problemWith)
+            if (attachmentProblem != null) {
+                call.respond(HttpStatusCode.BadRequest, ErrorResponse(attachmentProblem))
                 return@post
             }
             call.respond(deps.store.sync(userId, request))
@@ -106,14 +124,21 @@ fun Application.module(deps: ServerDeps = productionDeps()) {
             deps.store.registerDevice(userId, device, System.currentTimeMillis())
             call.respond(HttpStatusCode.NoContent)
         }
+
+        mediaRoutes(deps.media, deps.store) { user() }
     }
 }
 
-/** Wiring from the environment: MELLOW_DB (SQLite file) and FIREBASE_PROJECT_ID. */
+/**
+ * Wiring from the environment: MELLOW_DB (SQLite file), FIREBASE_PROJECT_ID and MELLOW_MEDIA_DIR
+ * (the photo folder; by default a `media` folder beside the database, so both live on one volume).
+ */
 fun productionDeps(): ServerDeps {
     val projectId = System.getenv("FIREBASE_PROJECT_ID") ?: "mellow-by-olyxit"
     val database = System.getenv("MELLOW_DB") ?: "mellow.db"
-    return ServerDeps(SqliteSyncStore(database), FirebaseIdTokenVerifier(projectId))
+    val mediaDir = System.getenv("MELLOW_MEDIA_DIR")?.let(::File) ?: File(File(database).absoluteFile.parentFile, "media")
+    log.info("Photos are kept in {}", mediaDir)
+    return ServerDeps(SqliteSyncStore(database), FirebaseIdTokenVerifier(projectId), MediaStore(mediaDir))
 }
 
 /**

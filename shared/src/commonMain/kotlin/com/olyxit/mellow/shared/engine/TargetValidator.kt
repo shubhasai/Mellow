@@ -74,9 +74,7 @@ object TargetValidator {
             problems += "This tracking mode needs a target value."
         }
 
-        if (target.attachments.any { !it.url.startsWith("https://") && !it.url.startsWith("http://") }) {
-            problems += "Attachments must be web links."
-        }
+        AttachmentRules.problemWith(target.attachments)?.let { problems += it }
 
         // Schedule sanity.
         val end = target.endDate

@@ -42,6 +42,9 @@ import com.olyxit.mellow.shared.store.LocalStore
 import com.olyxit.mellow.shared.store.Template
 import com.olyxit.mellow.shared.store.UndoBatch
 import com.olyxit.mellow.shared.sync.SyncClient
+import com.olyxit.mellow.createMediaSync
+import com.olyxit.mellow.shared.media.MediaLinks
+import com.olyxit.mellow.shared.media.MediaSync
 import com.olyxit.mellow.shared.sync.SyncOutcome
 import com.olyxit.mellow.syncBaseUrl
 import kotlin.time.Clock
@@ -86,6 +89,9 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         private set
 
     var account by mutableStateOf<Account?>(null)
+
+    /** Photos on notes: kept on this device, queued, and moved to and from storage with each sync. */
+    val media: MediaSync = createMediaSync()
 
     // The three preferences below are kept on this device (never synced) and survive a restart.
 
@@ -256,7 +262,17 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     fun deleteLog(id: String) = mutate { deleteLog(id, now()) }
     fun saveTarget(target: Target) = mutate { upsertTarget(target.copy(updatedAt = now())) }
     fun saveTargets(targets: List<Target>) = mutate { upsertTargets(targets.map { it.copy(updatedAt = now()) }) }
-    fun deleteTarget(id: String) = mutate { deleteTargetTree(id, now()) }
+    fun deleteTarget(id: String) {
+        // The task's photos (and its subtasks') leave storage with it.
+        val doomed = LinkedHashSet<String>()
+        fun walk(targetId: String) {
+            if (doomed.add(targetId)) store.childrenOf(targetId).forEach { walk(it.id) }
+        }
+        walk(id)
+        val photos = doomed.flatMap { store.target(it)?.attachments.orEmpty() }.filter(MediaLinks::isUploadedPhoto)
+        mutate { deleteTargetTree(id, now()) }
+        if (photos.isNotEmpty()) scope.launch { photos.forEach { media.remove(it) } }
+    }
 
     // ---------------------------------------------------------------- health
 
@@ -412,7 +428,7 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
     val waitingToSync: Int
         get() {
             revision
-            return store.pendingCount
+            return store.pendingCount + media.pendingCount
         }
 
     private val syncLock = Mutex()
@@ -441,6 +457,16 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
                 syncFailures++
             }
             SyncOutcome.NotSignedIn -> syncProblem = null
+        }
+        // Photos travel beside the rows: send what is waiting and delete what was removed. A
+        // failure keeps them queued for the next sync.
+        if (outcome is SyncOutcome.Synced) {
+            try {
+                media.drain()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Throwable) {
+            }
         }
         revision++
         revisionAfterSync = revision

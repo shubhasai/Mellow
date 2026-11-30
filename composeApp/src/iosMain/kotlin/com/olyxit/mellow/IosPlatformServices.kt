@@ -99,6 +99,28 @@ interface IosNativeServices {
 
     /** Signs out and continues as a new guest. Same callback shape as [signInWithGoogle]. */
     fun signOut(onDone: (String?, String?) -> Unit)
+
+    // Photos. Bytes cross the bridge as base64 text, like everything else here crosses as text.
+
+    /**
+     * Opens the system photo picker (PHPicker, no permission needed). onDone gets (JPEG as base64,
+     * error): the photo is scaled so its long edge is at most [maxEdge] and is at most [maxBytes];
+     * both null means the user cancelled.
+     */
+    fun pickPhoto(maxEdge: Int, maxBytes: Long, onDone: (String?, String?) -> Unit)
+
+    /**
+     * One request to the sync server with a bearer token and an optional JPEG body ([bodyBase64]).
+     * onDone gets (HTTP status as text, or "0" if unreachable; the reply body as base64 for a
+     * successful GET, otherwise null).
+     */
+    fun httpBytes(method: String, url: String, bearerToken: String, bodyBase64: String?, onDone: (String, String?) -> Unit)
+
+    /** Photos kept on this device by id, as base64. */
+    fun mediaRead(id: String): String?
+    fun mediaWrite(id: String, base64: String)
+    fun mediaDelete(id: String)
+    fun mediaClear()
 }
 
 /** Swift calls [register] from `iOSApp.init()` before the first screen is shown. */

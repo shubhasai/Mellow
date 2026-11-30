@@ -323,4 +323,150 @@ async function signOut() {
   }
 }
 
-window.mellowBridge = { generate, status, idToken, httpPost, account, signInWithGoogle, signOut };
+// ---- Photos on notes ----
+// Bytes cross to Kotlin as base64 text, like everything else here crosses as text.
+
+function toBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(binary);
+}
+
+function fromBase64(text) {
+  const binary = atob(text);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+  return bytes;
+}
+
+// Opens the browser's file chooser for one image. Resolves to { jpeg } (base64), { cancelled: true }
+// or { error }. The photo is redrawn at most `maxEdge` on its long edge and re-encoded as JPEG,
+// which leaves its EXIF data (and any location) behind.
+function pickPhoto(maxEdge, maxBytes) {
+  return new Promise((resolve) => {
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = "image/*";
+    input.style.display = "none";
+    let settled = false;
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      input.remove();
+      resolve(JSON.stringify(result));
+    };
+    input.addEventListener("cancel", () => finish({ cancelled: true }));
+    input.addEventListener("change", async () => {
+      const file = input.files && input.files[0];
+      if (!file) return finish({ cancelled: true });
+      try {
+        const bitmap = await createImageBitmap(file, { imageOrientation: "from-image" });
+        const scale = Math.min(1, maxEdge / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+        canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+        const context = canvas.getContext("2d");
+        // JPEG has no transparency; without this a transparent PNG would turn black.
+        context.fillStyle = "#ffffff";
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        bitmap.close?.();
+        for (const quality of [0.82, 0.7, 0.55, 0.4]) {
+          const blob = await new Promise((done) => canvas.toBlob(done, "image/jpeg", quality));
+          if (blob && blob.size <= maxBytes) {
+            return finish({ jpeg: toBase64(new Uint8Array(await blob.arrayBuffer())) });
+          }
+        }
+        finish({ error: "That photo could not be made small enough." });
+      } catch (e) {
+        finish({ error: "That photo could not be read." });
+      }
+    });
+    document.body.appendChild(input);
+    input.click();
+  });
+}
+
+// Photos kept in this browser by id (IndexedDB), as base64: the ones waiting to upload and a
+// cache of the ones shown.
+let mediaDb = null;
+function openMediaDb() {
+  if (!mediaDb) {
+    mediaDb = new Promise((resolve, reject) => {
+      const request = indexedDB.open("mellow-media", 1);
+      request.onupgradeneeded = () => request.result.createObjectStore("photos");
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    }).catch((e) => {
+      mediaDb = null;
+      throw e;
+    });
+  }
+  return mediaDb;
+}
+
+async function mediaStore(mode, work) {
+  const db = await openMediaDb();
+  return new Promise((resolve, reject) => {
+    const transaction = db.transaction("photos", mode);
+    const request = work(transaction.objectStore("photos"));
+    transaction.oncomplete = () => resolve(request.result ?? null);
+    transaction.onerror = () => reject(transaction.error);
+    transaction.onabort = () => reject(transaction.error);
+  });
+}
+
+// None of these throw: a browser without storage simply keeps no photos.
+async function mediaRead(id) {
+  try {
+    return (await mediaStore("readonly", (store) => store.get(id))) ?? null;
+  } catch (e) {
+    return null;
+  }
+}
+
+async function mediaWrite(id, base64) {
+  try {
+    await mediaStore("readwrite", (store) => store.put(base64, id));
+  } catch (e) {
+    console.warn("[mellow] Could not keep a photo in this browser", e);
+  }
+  return "";
+}
+
+async function mediaDelete(id) {
+  try {
+    await mediaStore("readwrite", (store) => store.delete(id));
+  } catch (e) {}
+  return "";
+}
+
+async function mediaClear() {
+  try {
+    await mediaStore("readwrite", (store) => store.clear());
+  } catch (e) {}
+  return "";
+}
+
+// One request to the sync server with a bearer token and an optional JPEG body (base64). Never
+// throws: status 0 means the server was not reached. Only a fetched photo comes back as a body.
+async function httpBytes(method, url, bearer, bodyBase64) {
+  try {
+    const headers = { Authorization: `Bearer ${bearer}` };
+    const options = { method, headers };
+    if (bodyBase64) {
+      headers["Content-Type"] = "image/jpeg";
+      options.body = fromBase64(bodyBase64);
+    }
+    const response = await fetch(url, options);
+    const photo = method === "GET" && response.ok ? toBase64(new Uint8Array(await response.arrayBuffer())) : null;
+    return JSON.stringify({ status: response.status, body: photo });
+  } catch (e) {
+    return JSON.stringify({ status: 0, body: null });
+  }
+}
+
+window.mellowBridge = {
+  generate, status, idToken, httpPost, account, signInWithGoogle, signOut,
+  pickPhoto, mediaRead, mediaWrite, mediaDelete, mediaClear, httpBytes,
+};

@@ -48,7 +48,8 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
         app.syncNow()
         // Only real changes can be lost. Health readings kept on this device are a copy of what
         // the health store holds and come back with the next import, so they do not count.
-        val unsaved = app.store.pendingCount
+        // Photos still waiting to upload are changes too.
+        val unsaved = app.store.pendingCount + app.media.pendingCount
         if (unsaved > 0 && !discardConfirmed) return AccountChange.NeedsDiscardConfirm(unsaved)
     }
     val result = if (signingOut) signOutToGuest() else signInWithGoogle()
@@ -56,6 +57,8 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean, syncAfterSig
     result.error?.let { return AccountChange.Failed(it) }
     if (signingOut) {
         app.mutate { clearForFreshPull() }
+        // The photos kept on this device belonged to the account that left.
+        runCatching { app.media.clearDevice() }
         // Signed out means starting over: back to the welcome and sign-in screens.
         app.showOnboardingAgain()
         return AccountChange.SignedOut

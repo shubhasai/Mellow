@@ -19,7 +19,16 @@ import kotlinx.serialization.json.longOrNull
 /** Turns an `Authorization: Bearer …` token into a user id, or null when it is not valid. */
 fun interface TokenVerifier {
     fun verify(token: String): String?
+
+    /**
+     * Whether [token], already accepted by [verify], belongs to a guest (an anonymous Firebase
+     * user). Guests sync like anyone else but cannot upload photos.
+     */
+    fun isGuest(token: String): Boolean = false
 }
+
+/** Who a request comes from. */
+data class VerifiedUser(val userId: String, val isGuest: Boolean)
 
 /**
  * Verifies Firebase Auth ID tokens the documented way: RS256 signature against Google's published
@@ -56,6 +65,12 @@ class FirebaseIdTokenVerifier(
         if (payload.text("iss") != "https://securetoken.google.com/$projectId") return null
         payload.text("sub")?.takeIf { it.isNotBlank() && it.length <= 128 }
     }.getOrNull()
+
+    /** Reads the sign-in provider from the token's `firebase` claim. Only meaningful after [verify]. */
+    override fun isGuest(token: String): Boolean = runCatching {
+        val firebase = decode(token.split(".")[1])["firebase"]?.jsonObject
+        firebase?.text("sign_in_provider") == "anonymous"
+    }.getOrDefault(false)
 
     @Synchronized
     private fun keyFor(keyId: String): PublicKey? {

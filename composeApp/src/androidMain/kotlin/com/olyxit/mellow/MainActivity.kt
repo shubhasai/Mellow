@@ -14,6 +14,7 @@ class MainActivity : ComponentActivity() {
         AndroidServices.init(applicationContext)
         AndroidServices.attach(this)
         AndroidHealthConnect.register(this)
+        AndroidPhotoPicker.register(this)
         setContent {
             App()
         }
