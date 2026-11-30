@@ -4,6 +4,11 @@
 # out composeApp, which the sync server does not need and this image is made of).
 # Keep the Gradle version in step with gradle/wrapper/gradle-wrapper.properties.
 FROM gradle:8.11.1-jdk21 AS build
+# The Node.js that the Kotlin plugin downloads for the Wasm build links against libatomic, which
+# the Gradle image does not include (the build stops at kotlinWasmNpmInstall on arm64 without it).
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends libatomic1 \
+    && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 COPY settings.gradle.kts build.gradle.kts gradle.properties ./
 COPY gradle ./gradle
