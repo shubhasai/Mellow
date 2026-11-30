@@ -147,7 +147,7 @@ fun SettingsScreen() {
                                         accountNote = if (change.sameUser) {
                                             "Signed in as ${describeAccount(change.account)}. Your data now belongs to this account."
                                         } else {
-                                            "Signed in as ${describeAccount(change.account)}, an existing account. Sync to bring its data here."
+                                            "Signed in as ${describeAccount(change.account)}, an existing account. Its data is syncing to this device."
                                         }
                                     }
                                     is AccountChange.Failed -> {

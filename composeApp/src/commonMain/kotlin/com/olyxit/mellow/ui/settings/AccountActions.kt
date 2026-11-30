@@ -20,7 +20,10 @@ sealed interface AccountChange {
     /** Signed out; this device's copy of the old account's data was removed. */
     data object SignedOut : AccountChange
 
-    /** Signed in. [sameUser] means the guest was upgraded in place and keeps its data. */
+    /**
+     * Signed in. [sameUser] means the guest was upgraded in place and keeps its data;
+     * otherwise a sync with the existing account has already been tried.
+     */
     data class SignedIn(val account: Account?, val sameUser: Boolean) : AccountChange
 
     data class Failed(val message: String) : AccountChange
@@ -50,5 +53,9 @@ suspend fun changeAccount(app: AppState, discardConfirmed: Boolean): AccountChan
         return AccountChange.SignedOut
     }
     app.changed()
-    return AccountChange.SignedIn(result.account, sameUser = result.account?.uid == before)
+    val sameUser = result.account?.uid == before
+    // An existing account has data on the server: bring it here straight away. A failure is
+    // not fatal, the next sync picks it up.
+    if (!sameUser && result.account != null) runCatching { app.syncNow() }
+    return AccountChange.SignedIn(result.account, sameUser)
 }

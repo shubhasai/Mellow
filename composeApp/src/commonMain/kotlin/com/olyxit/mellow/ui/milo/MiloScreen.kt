@@ -71,7 +71,6 @@ import com.olyxit.mellow.ui.theme.MellowColors
 import com.olyxit.mellow.ui.theme.MellowTheme
 import com.olyxit.mellow.voiceAvailable
 import kotlin.coroutines.cancellation.CancellationException
-import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -81,7 +80,7 @@ import kotlinx.coroutines.launch
  * typing it is the app's search; after a send it is the chat.
  */
 @Composable
-fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
+fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean, startVoice: Boolean = false) {
     val app = LocalAppState.current
     val nav = LocalNavigator.current
 
@@ -111,14 +110,10 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
     fun run(entry: MiloEntry, allowOnce: Boolean = false) {
         entry.turn = null
         entry.failed = null
-        val previous = app.consent
-        if (allowOnce) app.consent = CloudConsent.ALWAYS
-        // Undispatched: the route decision (which reads consent) happens before the first
-        // suspension, so "Allow once" can put the old consent back as soon as launch returns.
-        app.scope.launch(start = CoroutineStart.UNDISPATCHED) {
+        app.scope.launch {
             try {
                 val draft = entry.revises
-                val turn = app.askMilo(entry.message, targetId, entry.deep, revising = draft?.turn?.pending.orEmpty())
+                val turn = app.askMilo(entry.message, targetId, entry.deep, revising = draft?.turn?.pending.orEmpty(), allowCloudOnce = allowOnce)
                 // The reply carries the whole revised plan, so the older card is replaced by it.
                 if (draft != null && turn.pending.isNotEmpty()) {
                     draft.pending = Resolution.DISMISSED
@@ -131,7 +126,6 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
                 entry.failed = "Milo couldn't answer just now. Nothing was changed."
             }
         }
-        if (allowOnce && app.consent == CloudConsent.ALWAYS) app.consent = previous
     }
 
     fun send(raw: String, forceDeep: Boolean = false) {
@@ -183,7 +177,12 @@ fun MiloScreen(targetId: String?, prefill: String?, deep: Boolean) {
     LaunchedEffect(owner) {
         if (session.opened) return@LaunchedEffect
         session.opened = true
-        if (!prefill.isNullOrBlank()) send(prefill, forceDeep = deep) else runCatching { focusRequester.requestFocus() }
+        when {
+            !prefill.isNullOrBlank() -> send(prefill, forceDeep = deep)
+            // Opened from a mic button: start listening, and leave the keyboard down.
+            startVoice && voiceAvailable() -> toggleVoice()
+            else -> runCatching { focusRequester.requestFocus() }
+        }
     }
     DisposableEffect(Unit) { onDispose { if (listening) stopVoice() } }
 

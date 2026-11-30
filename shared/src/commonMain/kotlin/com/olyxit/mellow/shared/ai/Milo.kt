@@ -92,9 +92,15 @@ class Milo(
          * that draft plan instead of starting over, and the returned pending list is the whole
          * revised plan (pass that to [confirm], not the old one).
          */
-        revising: List<PlannedAction> = emptyList()
+        revising: List<PlannedAction> = emptyList(),
+        /**
+         * The user tapped "Allow once" on a cloud prompt: this turn alone may use the cloud.
+         * The saved consent is not touched, and Privacy Lock (NEVER) still wins.
+         */
+        allowCloudOnce: Boolean = false
     ): MiloTurn {
-        val decision = HybridRouter.decide(deep, consent, online, platform, config, modelChoice)
+        val turnConsent = if (allowCloudOnce && consent == CloudConsent.ASK) CloudConsent.ALWAYS else consent
+        val decision = HybridRouter.decide(deep, turnConsent, online, platform, config, modelChoice)
         val mode = decision.mode
         if (decision.blocked != null || mode == null) {
             val block = decision.blocked ?: RouteBlock.NEEDS_CONNECTION

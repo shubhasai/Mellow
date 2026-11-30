@@ -390,6 +390,37 @@ class AiLayerTest {
 
     // ------------------------------------------------------------------ Milo end to end
 
+    @Test
+    fun allowOnce_runsOneCloudTurn_withoutChangingConsent_andNeverStillWins() = runTest {
+        val store = seededStore()
+        val cloud = FakeBridge { InferenceResult("""{"reply":"Here is a plan.","actions":[]}""", InferenceSource.IN_CLOUD) }
+        val milo = Milo(store, cloud, Platform.IOS, now = { now }, timeZone = UTC)
+
+        assertEquals(RouteBlock.NEEDS_CLOUD_CONSENT, milo.send("Plan my week", deep = true).blocked)
+        assertNull(milo.send("Plan my week", deep = true, allowCloudOnce = true).blocked)
+        assertEquals(InferenceMode.ONLY_IN_CLOUD, cloud.requests.single().mode)
+        assertEquals(CloudConsent.ASK, milo.consent)
+        // The next turn asks again.
+        assertEquals(RouteBlock.NEEDS_CLOUD_CONSENT, milo.send("And next week", deep = true).blocked)
+
+        milo.consent = CloudConsent.NEVER
+        assertEquals(RouteBlock.CLOUD_DISABLED, milo.send("Plan my week", deep = true, allowCloudOnce = true).blocked)
+        assertEquals(1, cloud.requests.size)
+    }
+
+    @Test
+    fun deviceSettings_surviveARestartAndSignOut() {
+        val storage = InMemorySnapshotStorage()
+        val store = seededStore(storage)
+        assertNull(store.setting("cloudConsent"))
+        store.setSetting("cloudConsent", "NEVER")
+        store.clearForFreshPull()
+
+        val reopened = LocalStore(storage)
+        assertEquals("NEVER", reopened.setting("cloudConsent"))
+        assertTrue(reopened.isEmpty())
+    }
+
     private class FakeBridge(private val reply: (InferenceRequest) -> InferenceResult) : InferenceBridge {
         val requests = ArrayList<InferenceRequest>()
         override suspend fun generate(request: InferenceRequest): InferenceResult {

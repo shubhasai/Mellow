@@ -59,17 +59,27 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         private set
 
     var account by mutableStateOf<Account?>(null)
-    var miloVoice by mutableStateOf(MiloVoice.A_LITTLE)
 
-    private var consentState by mutableStateOf(milo.consent)
+    // The three preferences below are kept on this device (never synced) and survive a restart.
+
+    private var miloVoiceState by mutableStateOf(saved(KEY_VOICE, MiloVoice.A_LITTLE))
+    var miloVoice: MiloVoice
+        get() = miloVoiceState
+        set(value) {
+            miloVoiceState = value
+            store.setSetting(KEY_VOICE, value.name)
+        }
+
+    private var consentState by mutableStateOf(saved(KEY_CONSENT, CloudConsent.ASK))
     var consent: CloudConsent
         get() = consentState
         set(value) {
             consentState = value
             milo.consent = value
+            store.setSetting(KEY_CONSENT, value.name)
         }
 
-    private var modelChoiceState by mutableStateOf(milo.modelChoice)
+    private var modelChoiceState by mutableStateOf(saved(KEY_MODEL, ModelChoice.AUTO))
 
     /** Which model Milo uses: Auto, or the user's override. */
     var modelChoice: ModelChoice
@@ -77,7 +87,16 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         set(value) {
             modelChoiceState = value
             milo.modelChoice = value
+            store.setSetting(KEY_MODEL, value.name)
         }
+
+    init {
+        milo.consent = consentState
+        milo.modelChoice = modelChoiceState
+    }
+
+    private inline fun <reified T : Enum<T>> saved(key: String, default: T): T =
+        store.setting(key)?.let { name -> enumValues<T>().firstOrNull { it.name == name } } ?: default
 
     private var healthUploadState by mutableStateOf(store.syncHealthData)
     var healthUpload: Boolean
@@ -150,7 +169,9 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
         targetId: String? = null,
         deep: Boolean = false,
         /** An open draft plan this message should change; see [Milo.send]. */
-        revising: List<PlannedAction> = emptyList()
+        revising: List<PlannedAction> = emptyList(),
+        /** "Allow once": this turn may use the cloud without changing the saved consent. */
+        allowCloudOnce: Boolean = false
     ): MiloTurn {
         milo.online = isOnline()
         val turn = milo.send(
@@ -158,7 +179,8 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
             scope = if (targetId != null) ChatScope.TARGET_SCOPED else ChatScope.GLOBAL,
             targetId = targetId,
             deep = deep,
-            revising = revising
+            revising = revising,
+            allowCloudOnce = allowCloudOnce
         )
         revision++
         return turn
@@ -201,12 +223,22 @@ class AppState(val store: LocalStore, val milo: Milo, val sync: SyncClient, val 
 
     /** Called once when the app opens. */
     suspend fun start() {
-        if (store.isEmpty()) seedDemo()
+        // The example plans are for the very first open only. An empty store later on (after
+        // signing out, say) is left empty.
+        if (store.setting(KEY_FIRST_RUN) == null) {
+            if (store.isEmpty()) seedDemo()
+            store.setSetting(KEY_FIRST_RUN, "done")
+        }
         runCatching { account = currentAccount() }
         runCatching { fetchRemoteAiConfig()?.let { milo.config = it } }
     }
 
     companion object {
+        private const val KEY_VOICE = "miloVoice"
+        private const val KEY_CONSENT = "cloudConsent"
+        private const val KEY_MODEL = "modelChoice"
+        private const val KEY_FIRST_RUN = "firstRun"
+
         fun create(scope: CoroutineScope): AppState {
             val store = LocalStore(createSnapshotStorage())
             val milo = Milo(store, createInferenceBridge(), currentPlatform())

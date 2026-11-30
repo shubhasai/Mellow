@@ -54,7 +54,7 @@ fun TodayScreen() {
             bottomBar = {
                 MiloBar(
                     onClick = { nav.push(Route.Milo()) },
-                    onMic = if (voiceAvailable()) ({ nav.push(Route.Milo()) }) else null
+                    onMic = if (voiceAvailable()) ({ nav.push(Route.Milo(startVoice = true)) }) else null
                 )
             }
         ) {

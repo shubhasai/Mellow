@@ -124,7 +124,7 @@ fun HomeScreen() {
                 if (next != null) NextCard(next)
                 MiloBar(
                     onClick = { nav.push(Route.Milo()) },
-                    onMic = if (voiceAvailable()) ({ nav.push(Route.Milo()) }) else null
+                    onMic = if (voiceAvailable()) ({ nav.push(Route.Milo(startVoice = true)) }) else null
                 )
             }
         }
@@ -201,7 +201,7 @@ private fun WideHome(model: TodayModel, thought: MiloThought?, now: LocalDateTim
         Box(Modifier.fillMaxWidth().padding(start = WideMetrics.PanelPadding, end = WideMetrics.PanelPadding, top = 4.dp, bottom = 24.dp)) {
             MiloBar(
                 onClick = { nav.push(Route.Milo()) },
-                onMic = if (voiceAvailable()) ({ nav.push(Route.Milo()) }) else null
+                onMic = if (voiceAvailable()) ({ nav.push(Route.Milo(startVoice = true)) }) else null
             )
         }
     }

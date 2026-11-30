@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
@@ -26,6 +27,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import com.olyxit.mellow.shared.ai.AiActionType
+import com.olyxit.mellow.shared.ai.ExecutionBadge
 import com.olyxit.mellow.shared.ai.MiloTurn
 import com.olyxit.mellow.shared.ai.PlannedAction
 import com.olyxit.mellow.shared.ai.RiskTier
@@ -116,6 +118,27 @@ internal fun Thinking(deep: Boolean, changing: Boolean = false) {
     }
 }
 
+/**
+ * Where the answer was made, as a small pill: sage when it stayed on this device, neutral when
+ * the cloud answered. Calm, but readable at a glance.
+ */
+@Composable
+private fun ModelBadge(badge: ExecutionBadge) {
+    val onDevice = badge.engine != Engine.CLOUD_GEMINI
+    val tone = if (onDevice) MellowColors.SageDeep else MellowColors.Label
+    Row(
+        Modifier
+            .clip(CircleShape)
+            .background(if (onDevice) MellowColors.SageWash else MellowColors.Well)
+            .padding(horizontal = 10.dp, vertical = 4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(Modifier.size(6.dp).clip(CircleShape).background(if (onDevice) MellowColors.Sage else MellowColors.Muted))
+        Text(badgeText(badge.label), style = MellowTheme.type.label.copy(color = tone))
+    }
+}
+
 @Composable
 private fun Muted(text: String, modifier: Modifier = Modifier) {
     Text(text, style = MellowTheme.type.bodySmall.copy(color = MellowColors.Muted), modifier = modifier)
@@ -200,7 +223,7 @@ private fun TurnView(entry: MiloEntry, turn: MiloTurn, actions: EntryActions) {
         }
     }
 
-    turn.badge?.let { Muted(badgeText(it.label), Modifier.padding(start = 4.dp)) }
+    turn.badge?.let { ModelBadge(it) }
 }
 
 @Composable

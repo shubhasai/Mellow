@@ -135,7 +135,7 @@ private fun RouteContent(route: Route) {
         is Route.LogEntry -> LogEntryScreen(route.targetId, route.logId)
         is Route.Create -> CreateTargetScreen(route.parentId, route.title)
         is Route.EditTarget -> EditTargetScreen(route.id)
-        is Route.Milo -> MiloScreen(route.targetId, route.prefill, route.deep)
+        is Route.Milo -> MiloScreen(route.targetId, route.prefill, route.deep, route.startVoice)
         is Route.MiloHistory -> MiloHistoryScreen(route.targetId)
         Route.Progress -> ProgressOverviewScreen()
         Route.Settings -> SettingsScreen()

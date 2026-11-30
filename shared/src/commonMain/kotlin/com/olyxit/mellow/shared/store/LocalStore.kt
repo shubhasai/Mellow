@@ -40,7 +40,12 @@ data class StoreSnapshot(
     /** Local only; never sent to the server. */
     val undoJournal: List<UndoBatch> = emptyList(),
     /** Conversations with Milo. Local only; never sent to the server. */
-    val chatHistory: List<ChatRecord> = emptyList()
+    val chatHistory: List<ChatRecord> = emptyList(),
+    /**
+     * This device's preferences (cloud consent, model choice, how much Milo speaks, whether the
+     * first run happened). Local only; never sent to the server, and kept across sign-out.
+     */
+    val localSettings: Map<String, String> = emptyMap()
 )
 
 /** What became of a turn's changes or proposal. */
@@ -114,6 +119,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
     private var healthUploadAllowed = false
     private val undoJournal = ArrayList<UndoBatch>()
     private val chatHistory = ArrayList<ChatRecord>()
+    private val localSettings = LinkedHashMap<String, String>()
     private var cachedEvaluator: TargetEvaluator? = null
 
     init {
@@ -131,6 +137,7 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
                 healthUploadAllowed = snapshot.syncHealthData
                 undoJournal += snapshot.undoJournal
                 chatHistory += snapshot.chatHistory
+                localSettings += snapshot.localSettings
             }
         }
     }
@@ -366,6 +373,16 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
             }
         }
 
+    /** A preference kept on this device only; null when it was never set. */
+    fun setting(key: String): String? = localSettings[key]
+
+    fun setSetting(key: String, value: String) {
+        if (localSettings[key] != value) {
+            localSettings[key] = value
+            changed()
+        }
+    }
+
     private fun isHeldBack(logId: String): Boolean = !syncHealthData && logs[logId]?.externalId != null
 
     /** How many rows the next sync will upload. */
@@ -447,7 +464,8 @@ class LocalStore(private val storage: SnapshotStorage = InMemorySnapshotStorage(
         accountId = accountId,
         syncHealthData = syncHealthData,
         undoJournal = undoJournal.toList(),
-        chatHistory = chatHistory.toList()
+        chatHistory = chatHistory.toList(),
+        localSettings = localSettings.toMap()
     )
 
     companion object {

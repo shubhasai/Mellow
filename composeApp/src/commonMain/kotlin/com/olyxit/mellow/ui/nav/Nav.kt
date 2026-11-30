@@ -33,9 +33,14 @@ sealed interface Route {
 
     /**
      * The opened Milo bar and chat. [targetId] scopes Milo to one task; [prefill] is sent
-     * straight away; [deep] uses the cloud Plan Builder.
+     * straight away; [deep] uses the cloud Plan Builder; [startVoice] opens it already listening.
      */
-    data class Milo(val targetId: String? = null, val prefill: String? = null, val deep: Boolean = false) : Route
+    data class Milo(
+        val targetId: String? = null,
+        val prefill: String? = null,
+        val deep: Boolean = false,
+        val startVoice: Boolean = false
+    ) : Route
 
     /** Past conversations with Milo kept on this device: one task's, or all of them. */
     data class MiloHistory(val targetId: String? = null) : Route
